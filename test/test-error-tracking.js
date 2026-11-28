@@ -652,6 +652,90 @@ describe('Error Tracking', () => {
         });
     });
 
+    describe('DSN-only initialization', () => {
+        let savedApiKey;
+        let savedDsn;
+
+        beforeEach(() => {
+            savedApiKey = process.env.CRONITOR_API_KEY;
+            savedDsn = process.env.CRONITOR_DSN;
+            delete process.env.CRONITOR_API_KEY;
+            delete process.env.CRONITOR_DSN;
+        });
+
+        afterEach(() => {
+            if (savedApiKey === undefined) {
+                delete process.env.CRONITOR_API_KEY;
+            } else {
+                process.env.CRONITOR_API_KEY = savedApiKey;
+            }
+            if (savedDsn === undefined) {
+                delete process.env.CRONITOR_DSN;
+            } else {
+                process.env.CRONITOR_DSN = savedDsn;
+            }
+        });
+
+        async function expectDsnOnlyCapture(client) {
+            let capturedHeaders = null;
+            let capturedBody = null;
+            const scope = nock('https://cronitor.link')
+                .post('/api/1/envelope/')
+                .reply(function (uri, requestBody) {
+                    capturedHeaders = this.req.headers;
+                    capturedBody = requestBody;
+                    return [200, {}];
+                });
+
+            const eventId = client.captureMessage('dsn only');
+            expect(eventId).to.be.a('string').with.lengthOf(32);
+            expect(await client.flush(2000)).to.be.true;
+            expect(scope.isDone()).to.be.true;
+
+            expect(capturedHeaders['x-sentry-auth']).to.eq(
+                'Sentry sentry_key=ing_abc123, sentry_version=7, sentry_client=cronitor-js/2.7.0'
+            );
+            expect(capturedHeaders).to.not.have.property('authorization');
+
+            const { envelopeHeader } = decodeGzippedEnvelope(capturedBody);
+            expect(envelopeHeader.dsn).to.eq('https://ing_abc123@cronitor.link/1');
+        }
+
+        it('captures with Cronitor({ dsn }) and no API key', async () => {
+            const client = Cronitor({ dsn: 'https://ing_abc123@cronitor.link/1' });
+            expect(client._api.key).to.not.be.ok;
+            await expectDsnOnlyCapture(client);
+        });
+
+        it('captures with Cronitor(undefined, { dsn }) and no API key', async () => {
+            const client = Cronitor(undefined, { dsn: 'https://ing_abc123@cronitor.link/1' });
+            expect(client._api.key).to.not.be.ok;
+            await expectDsnOnlyCapture(client);
+        });
+
+        it('still uses CRONITOR_API_KEY from the environment with Cronitor({ dsn })', () => {
+            process.env.CRONITOR_API_KEY = 'env_api_key';
+            const client = Cronitor({ dsn: 'https://ing_abc123@cronitor.link/1' });
+            expect(client._api.key).to.eq('env_api_key');
+        });
+
+        it('still errors on a monitor API call without an API key', async () => {
+            const client = Cronitor({ dsn: 'https://ing_abc123@cronitor.link/1' });
+            const scope = nock('https://cronitor.io')
+                .put('/api/monitors')
+                .reply(401, { error: 'Unauthorized' });
+
+            let caught = null;
+            try {
+                await client.Monitor.put({ type: 'job', key: 'import-orders', schedule: '* * * * *' });
+            } catch (err) {
+                caught = err;
+            }
+            expect(caught).to.be.instanceOf(Cronitor.MonitorNotCreated);
+            expect(scope.isDone()).to.be.true;
+        });
+    });
+
     describe('Error monitors YAML', () => {
         it('reads the errors section from cronitor.yaml', async () => {
             const client = Cronitor('api_key_yaml');

@@ -129,10 +129,10 @@ monitor.ping({
 
 Cronitor captures exceptions and messages natively and sends them in the background without blocking or throwing into your application code.
 
-Configure `dsn` (or `CRONITOR_DSN`) using the DSN from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`:
+Configure `dsn` (or `CRONITOR_DSN`) using the DSN from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. An API key is not required for capture.
 
 ```javascript
-const cronitor = require('cronitor')('cronitor_api_key', {
+const cronitor = require('cronitor')({
     dsn: 'https://<ingest_key>@cronitor.link/1', // or CRONITOR_DSN
     environment: 'production',                    // optional, or CRONITOR_ENVIRONMENT
     release: '2.7.0',                             // optional, or CRONITOR_RELEASE
@@ -144,7 +144,7 @@ TypeScript:
 ```typescript
 import Cronitor from 'cronitor';
 
-const cronitor = Cronitor(process.env.CRONITOR_API_KEY, {
+const cronitor = Cronitor({
     dsn: process.env.CRONITOR_DSN,
     environment: 'production',
     release: '2.7.0',

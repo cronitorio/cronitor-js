@@ -7,6 +7,7 @@
 export = Cronitor;
 export as namespace Cronitor;
 
+declare function Cronitor(config: Cronitor.CronitorConfig): Cronitor.CronitorInstance;
 declare function Cronitor(apiKey?: string, config?: Cronitor.CronitorConfig): Cronitor.CronitorInstance;
 
 declare namespace Cronitor {

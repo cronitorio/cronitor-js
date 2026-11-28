@@ -16,6 +16,14 @@ const cronitorWithConfig = cronitorCjs('api_key_123', {
     release: '2.7.0',
     captureExceptions: true,
 });
+const cronitorDsnOnly = Cronitor({
+    dsn: 'https://ing_abc123@cronitor.link/1',
+    environment: 'production',
+    release: '2.7.0',
+});
+const cronitorUndefinedKey = Cronitor(undefined, {
+    dsn: 'https://ing_abc123@cronitor.link/1',
+});
 
 // Test: Monitor creation
 const monitor = new cronitor.Monitor('test-monitor');
