@@ -43,7 +43,7 @@ describe('Error Tracking', () => {
             const parsed = ingest.parseDsn('https://ing_abc123@cronitor.link/1');
             expect(parsed).to.deep.equal({
                 ingestKey: 'ing_abc123',
-                url: 'https://cronitor.link/api/1/envelope/',
+                url: 'https://cronitor.link/e',
                 publicDsn: 'https://ing_abc123@cronitor.link/1',
             });
         });
@@ -52,7 +52,7 @@ describe('Error Tracking', () => {
             const parsed = ingest.parseDsn('https://ing_abc123@cronitor.link/42/');
             expect(parsed).to.deep.equal({
                 ingestKey: 'ing_abc123',
-                url: 'https://cronitor.link/api/42/envelope/',
+                url: 'https://cronitor.link/e',
                 publicDsn: 'https://ing_abc123@cronitor.link/42',
             });
         });
@@ -61,7 +61,7 @@ describe('Error Tracking', () => {
             const parsed = ingest.parseDsn('http://dev_key@localhost:9100/1');
             expect(parsed).to.deep.equal({
                 ingestKey: 'dev_key',
-                url: 'http://localhost:9100/api/1/envelope/',
+                url: 'http://localhost:9100/e',
                 publicDsn: 'http://dev_key@localhost:9100/1',
             });
         });
@@ -70,7 +70,7 @@ describe('Error Tracking', () => {
             const parsed = ingest.parseDsn('https://pub_key:secret@cronitor.link/42');
             expect(parsed).to.deep.equal({
                 ingestKey: 'pub_key',
-                url: 'https://cronitor.link/api/42/envelope/',
+                url: 'https://cronitor.link/e',
                 publicDsn: 'https://pub_key@cronitor.link/42',
             });
         });
@@ -79,7 +79,7 @@ describe('Error Tracking', () => {
             const parsed = ingest.parseDsn('https://ing_abc123@cronitor.link');
             expect(parsed).to.deep.equal({
                 ingestKey: 'ing_abc123',
-                url: 'https://cronitor.link/api/1/envelope/',
+                url: 'https://cronitor.link/e',
                 publicDsn: 'https://ing_abc123@cronitor.link/1',
             });
         });
@@ -100,7 +100,7 @@ describe('Error Tracking', () => {
             let capturedBody = null;
 
             const scope = nock('https://cronitor.link')
-                .post('/api/1/envelope/')
+                .post('/e')
                 .reply(function (uri, requestBody) {
                     capturedHeaders = this.req.headers;
                     capturedBody = requestBody;
@@ -156,7 +156,7 @@ describe('Error Tracking', () => {
 
         it('swallows HTTP errors and 429 rate limits without throwing', async () => {
             const scope = nock('https://cronitor.link')
-                .post('/api/1/envelope/')
+                .post('/e')
                 .reply(429, {}, { 'Retry-After': '30' });
 
             const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
@@ -174,7 +174,7 @@ describe('Error Tracking', () => {
         it('captures error with stack frames, source context, and cause chain oldest-first', async () => {
             let capturedBody = null;
             const scope = nock('https://cronitor.link')
-                .post('/api/1/envelope/')
+                .post('/e')
                 .reply(200, function (uri, requestBody) {
                     capturedBody = requestBody;
                     return {};
@@ -270,7 +270,7 @@ describe('Error Tracking', () => {
         it('sends message event with fingerprint string coerced to array and no exception field', async () => {
             let capturedBody = null;
             const scope = nock('https://cronitor.link')
-                .post('/api/1/envelope/')
+                .post('/e')
                 .reply(200, function (uri, requestBody) {
                     capturedBody = requestBody;
                     return {};
@@ -333,7 +333,7 @@ describe('Error Tracking', () => {
                 });
 
             const envelopeScope = nock('https://cronitor.link')
-                .post('/api/1/envelope/')
+                .post('/e')
                 .reply(200, function (uri, requestBody) {
                     envelopeBody = requestBody;
                     return {};
@@ -376,7 +376,7 @@ describe('Error Tracking', () => {
                 .reply(200, 'ok');
 
             const envelopeScope = nock('https://cronitor.link')
-                .post('/api/1/envelope/')
+                .post('/e')
                 .reply(200, function (uri, requestBody) {
                     envelopeBody = requestBody;
                     return {};
@@ -410,7 +410,7 @@ describe('Error Tracking', () => {
                 .reply(200, 'ok');
 
             const envelopeScope = nock('https://cronitor.link')
-                .post('/api/1/envelope/')
+                .post('/e')
                 .reply(200, {});
 
             const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
@@ -439,7 +439,7 @@ describe('Error Tracking', () => {
                 .reply(200, 'ok');
 
             const envelopeScope = nock('https://cronitor.link')
-                .post('/api/1/envelope/')
+                .post('/e')
                 .reply(200, {});
 
             const client = Cronitor('api_key', {
@@ -496,7 +496,7 @@ describe('Error Tracking', () => {
     describe('flush()', () => {
         it('returns false when in-flight request exceeds timeout', async () => {
             nock('https://cronitor.link')
-                .post('/api/1/envelope/')
+                .post('/e')
                 .delay(250)
                 .reply(200, {});
 
@@ -520,13 +520,13 @@ describe('Error Tracking', () => {
                 .reply(200, {
                     key: 'app_123',
                     name: 'Billing API',
-                    dsn: 'https://ing_1@cronitor.link/1',
+                    ingest_key: 'ing_1', ingest_url: 'https://cronitor.link',
                 });
 
             const app = await client.ErrorApp.create({ name: 'Billing API' });
             expect(createScope.isDone()).to.be.true;
             expect(app.key).to.eq('app_123');
-            expect(app.dsn).to.eq('https://ing_1@cronitor.link/1');
+            expect(app.ingest_key).to.eq('ing_1');
 
             const listScope = nock('https://cronitor.io')
                 .get('/api/error-apps')
@@ -540,7 +540,7 @@ describe('Error Tracking', () => {
 
             const updateScope = nock('https://cronitor.io')
                 .patch('/api/error-apps/app_123', { name: 'Payments API' })
-                .reply(200, { key: 'app_123', name: 'Payments API', dsn: 'https://ing_1@cronitor.link/1' });
+                .reply(200, { key: 'app_123', name: 'Payments API', ingest_key: 'ing_1', ingest_url: 'https://cronitor.link' });
 
             await app.update({ name: 'Payments API' });
             expect(updateScope.isDone()).to.be.true;
@@ -548,12 +548,12 @@ describe('Error Tracking', () => {
 
             const rotateScope = nock('https://cronitor.io')
                 .post('/api/error-apps/app_123/rotate-key')
-                .reply(200, { key: 'app_123', name: 'Payments API', dsn: 'https://ing_2@cronitor.link/1' });
+                .reply(200, { key: 'app_123', name: 'Payments API', ingest_key: 'ing_2', ingest_url: 'https://cronitor.link' });
 
             const rotated = await app.rotateKey();
             expect(rotateScope.isDone()).to.be.true;
             expect(rotated).to.equal(app);
-            expect(app.dsn).to.eq('https://ing_2@cronitor.link/1');
+            expect(app.ingest_key).to.eq('ing_2');
 
             const deleteScope = nock('https://cronitor.io')
                 .delete('/api/error-apps/app_123')
@@ -680,7 +680,7 @@ describe('Error Tracking', () => {
             let capturedHeaders = null;
             let capturedBody = null;
             const scope = nock('https://cronitor.link')
-                .post('/api/1/envelope/')
+                .post('/e')
                 .reply(function (uri, requestBody) {
                     capturedHeaders = this.req.headers;
                     capturedBody = requestBody;

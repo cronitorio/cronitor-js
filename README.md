@@ -42,11 +42,11 @@ cron.schedule('SendWelcomeEmail', '*/5 * * * *', () => {
 
 ### Monitor Any Function
 
-Cronitor can wrap any function with telemetry pings. If the wrapped function throws or rejects, Cronitor sends a `fail` ping, captures an unhandled error event when `dsn` is configured (unless disabled via `captureExceptions: false`), and rethrows the original error.
+Cronitor can wrap any function with telemetry pings. If the wrapped function throws or rejects, Cronitor sends a `fail` ping, captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`), and rethrows the original error.
 
 ```javascript
 const cronitor = require('cronitor')('cronitor_api_key', {
-    dsn: 'https://<ingest_key>@cronitor.link/1',
+    ingestKey: '<ingest_key>',
 });
 
 let asyncWorker = cronitor.wrap('background-worker', async () => {
@@ -129,11 +129,12 @@ monitor.ping({
 
 Cronitor captures exceptions and messages natively and sends them in the background without blocking or throwing into your application code.
 
-Configure `dsn` (or `CRONITOR_DSN`) using the DSN from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. An API key is not required for capture.
+Configure `ingestKey` using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` is optional and defaults to `https://cronitor.link`. Envelopes are posted to `/e`. An API key is not required for capture.
 
 ```javascript
 const cronitor = require('cronitor')({
-    dsn: 'https://<ingest_key>@cronitor.link/1', // or CRONITOR_DSN
+    ingestKey: '<ingest_key>',
+    // ingestUrl: 'https://cronitor.link', // optional
     environment: 'production',                    // optional, or CRONITOR_ENVIRONMENT
     release: '2.7.0',                             // optional, or CRONITOR_RELEASE
 });
@@ -145,7 +146,7 @@ TypeScript:
 import Cronitor from 'cronitor';
 
 const cronitor = Cronitor({
-    dsn: process.env.CRONITOR_DSN,
+    ingestKey: process.env.INGEST_KEY,
     environment: 'production',
     release: '2.7.0',
 });
@@ -179,7 +180,7 @@ monitor.captureException(new Error('order failed'));
 monitor.captureMessage('Import finished with warnings', { level: 'warning' });
 ```
 
-`captureException` and `captureMessage` return the event id string, or `null` if nothing was sent (for example when `dsn` is not configured). Events include `error.cause` chains, V8 stack frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a string or an array of strings for custom grouping.
+`captureException` and `captureMessage` return the event id string, or `null` if nothing was sent (for example when `ingestKey` is not configured). Events include `error.cause` chains, V8 stack frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a string or an array of strings for custom grouping.
 
 Call `await cronitor.flush(2000)` to wait for in-flight envelopes to settle (for example at the end of a serverless handler). `flush()` resolves to `true` if drained and `false` on timeout, and never throws.
 
@@ -191,7 +192,7 @@ Auto-capture defaults to `true`. Turn it off per client or per call:
 
 ```javascript
 const cronitor = require('cronitor')('cronitor_api_key', {
-    dsn: 'https://<ingest_key>@cronitor.link/1',
+    ingestKey: '<ingest_key>',
     captureExceptions: false,
 });
 
@@ -207,11 +208,11 @@ const cronitor = require('cronitor')('apiKey123');
 
 // Create and manage Error Apps
 const app = await cronitor.ErrorApp.create({ name: 'Billing API' });
-console.log(app.key, app.dsn);
+console.log(app.key, app.ingest_key, app.ingest_url);
 
 const apps = await cronitor.ErrorApp.list({ page: 1, pageSize: 50 });
 await app.update({ name: 'Payments API' });
-await app.rotateKey(); // refreshes app.dsn; old DSN stops working immediately
+await app.rotateKey(); // refreshes app.ingest_key; the old key stops working immediately
 await app.delete();
 
 // Query and triage Error Groups
@@ -359,9 +360,9 @@ monitor.delete() // destroy the monitor
 
 ## Package Configuration
 
-The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `apiVersion`, an `environment`, a request `timeout`, a cronitor `region`, an Error App `dsn`, a `release`, and `captureExceptions` (default `true`).
+The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `apiVersion`, an `environment`, a request `timeout`, a cronitor `region`, an Error App `ingestKey`, a `release`, and `captureExceptions` (default `true`).
 
-These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_REGION`, `CRONITOR_DSN`, and `CRONITOR_RELEASE`.
+These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_REGION`, and `CRONITOR_RELEASE`. Set `ingestKey` in code.
 
 ```javascript
 const cronitor = require('cronitor')(
@@ -371,7 +372,7 @@ const cronitor = require('cronitor')(
         environment: 'staging',
         timeout: 5000,
         region: 'eu',
-        dsn: 'https://<ingest_key>@cronitor.link/1',
+        ingestKey: '<ingest_key>',
         release: '2.7.0',
         captureExceptions: true,
     });

@@ -97,6 +97,8 @@ declare namespace Cronitor {
         timeout?: number;
         config?: string;
         region?: string;
+        ingestKey?: string;
+        ingestUrl?: string;
         dsn?: string;
         release?: string;
         captureExceptions?: boolean;
@@ -289,7 +291,8 @@ declare namespace Cronitor {
     interface ErrorAppData {
         key: string;
         name: string;
-        dsn?: string;
+        ingest_key?: string;
+        ingest_url?: string;
         [key: string]: any;
     }
 
@@ -312,7 +315,8 @@ declare namespace Cronitor {
     interface ErrorApp {
         key: string;
         data: ErrorAppData | null;
-        readonly dsn: string | undefined;
+        readonly ingest_key: string | undefined;
+        readonly ingest_url: string | undefined;
 
         loadData(): Promise<ErrorAppData>;
         update(options: ErrorAppUpdateOptions): Promise<ErrorApp>;

@@ -165,7 +165,8 @@ void monMsgId;
 // Test: ErrorApp & ErrorGroup REST API
 (async () => {
     const app: Cronitor.ErrorApp = await cronitor.ErrorApp.create({ name: 'Billing API' });
-    const dsn: string | undefined = app.dsn;
+    const ingestKey: string | undefined = app.ingest_key;
+    const ingestUrl: string | undefined = app.ingest_url;
     const apps: Cronitor.ErrorApp[] = await cronitor.ErrorApp.list({ page: 1, pageSize: 50, autoPaginate: true });
     const existingApp = new cronitor.ErrorApp(app.key);
     await existingApp.loadData();
