@@ -193,7 +193,8 @@ void monMsgId;
     const eventsResp = await group.events({ env: 'production', app: app.key, limit: 25 });
     const singleEvent = await group.event(eventsResp.data[0].event_id);
 
-    void dsn;
+    void ingestKey;
+    void ingestUrl;
     void apps;
     void deleted;
     void groups;
