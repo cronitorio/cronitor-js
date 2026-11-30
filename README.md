@@ -134,7 +134,7 @@ Configure `ingestKey` using the ingest key from an Error App created in the Cron
 ```javascript
 const cronitor = require('cronitor')({
     ingestKey: '<ingest_key>',
-    // ingestUrl: 'https://cronitor.link', // optional
+    // ingestUrl: 'https://cronitor.link', // optional, or CRONITOR_INGEST_URL
     environment: 'production',                    // optional, or CRONITOR_ENVIRONMENT
     release: '2.7.0',                             // optional, or CRONITOR_RELEASE
 });
@@ -362,7 +362,7 @@ monitor.delete() // destroy the monitor
 
 The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `apiVersion`, an `environment`, a request `timeout`, a cronitor `region`, an Error App `ingestKey`, a `release`, and `captureExceptions` (default `true`).
 
-These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_REGION`, and `CRONITOR_RELEASE`. Set `ingestKey` in code.
+These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_REGION`, `CRONITOR_RELEASE`, and `CRONITOR_INGEST_URL`. Set `ingestKey` in code.
 
 ```javascript
 const cronitor = require('cronitor')(

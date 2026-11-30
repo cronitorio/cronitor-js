@@ -486,7 +486,7 @@ describe('Error Tracking', () => {
                 }
                 expect(caught).to.equal(boom);
                 expect(await client.flush()).to.be.true;
-                expect(messages.join('\n')).to.not.include('No DSN detected');
+                expect(messages).to.deep.equal([]);
             } finally {
                 console.error = originalError;
             }
