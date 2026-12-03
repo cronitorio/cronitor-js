@@ -74,6 +74,7 @@ declare namespace Cronitor {
 
         /**
          * Capture an exception and send it to Cronitor Error Tracking.
+         * A value that is not an Error is sent as text, without a stack trace.
          * Returns the event ID if queued, or null if not sent. Never throws.
          */
         captureException(error: unknown, options?: CaptureOptions): string | null;

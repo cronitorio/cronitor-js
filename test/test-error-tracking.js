@@ -316,12 +316,19 @@ describe('Error Tracking', () => {
             expect(events[1].exception.values[9].value).to.eq('contains itself');
         });
 
-        it('returns null without throwing when error is missing or not capturable', () => {
+        it('returns null when the error is missing and sends a synthetic exception for a non-Error value', async () => {
+            const events = collectEvents(1);
             const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
             expect(client.captureException()).to.be.null;
             expect(client.captureException(null)).to.be.null;
-            expect(client.captureException('plain string')).to.be.null;
-            expect(client.captureException({ message: 'no stack' })).to.be.null;
+            expect(client.captureException({ code: 5 })).to.be.a('string');
+            await client.flush();
+
+            expect(events.map((event) => event.exception.values)).to.deep.equal([[{
+                type: 'Error',
+                value: '{"code":5}',
+                mechanism: { type: 'generic', handled: true, synthetic: true },
+            }]]);
         });
 
         it('trims oversized events without mutating the caller object', () => {
@@ -569,6 +576,20 @@ describe('Error Tracking', () => {
                 'from fast': { 'cronitor.monitor': 'fast-job', 'cronitor.series': runSeries['fast-job'] },
                 'other monitor': { 'cronitor.monitor': 'another-job' },
             });
+        });
+
+        it('captures a wrapped function that rejects with a non-Error value', async () => {
+            const events = collectEvents(2);
+            nock('https://cronitor.link').get('/ping/api_key/string-job').query(true).times(4).reply(200, 'ok');
+
+            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            await client.wrap('string-job', () => Promise.reject('disk full'))();
+            await client.wrap('string-job', () => Promise.reject())();
+
+            expect(events.map((event) => event.exception.values)).to.deep.equal([
+                [{ type: 'Error', value: 'disk full', mechanism: { type: 'cronitor.wrap', handled: false, synthetic: true } }],
+                [{ type: 'Error', value: 'undefined', mechanism: { type: 'cronitor.wrap', handled: false, synthetic: true } }],
+            ]);
         });
 
         it('respects per-call captureExceptions: false', async () => {
