@@ -22,6 +22,18 @@ function decodeGzippedEnvelope(rawBody) {
     };
 }
 
+function collectEvents(count) {
+    const events = [];
+    nock('https://cronitor.link')
+        .post('/e')
+        .times(count)
+        .reply(200, function (uri, requestBody) {
+            events.push(decodeGzippedEnvelope(requestBody).event);
+            return {};
+        });
+    return events;
+}
+
 describe('Error Tracking', () => {
     let previousMonitorApi;
     let previousEventApi;
@@ -278,6 +290,30 @@ describe('Error Tracking', () => {
             expect(lastFrame.context_line).to.include("new Error('order import failed')");
             expect(lastFrame.pre_context).to.be.an('array').with.length.at.most(5);
             expect(lastFrame.post_context).to.be.an('array').with.length.at.most(5);
+        });
+
+        it('sends the members of an aggregate error ahead of it, within the cap on values', async () => {
+            const events = collectEvents(2);
+            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+
+            const first = new TypeError('member one', { cause: new Error('root of one') });
+            client.captureException(new AggregateError([first, new RangeError('member two')], 'batch failed'));
+
+            const many = [];
+            for (let i = 0; i < 20; i++) many.push(new Error(`member ${i}`));
+            const looped = new AggregateError(many, 'contains itself');
+            looped.errors.push(looped);
+            client.captureException(looped);
+            await client.flush();
+
+            expect(events[0].exception.values.map((value) => [value.type, value.value])).to.deep.equal([
+                ['Error', 'root of one'],
+                ['TypeError', 'member one'],
+                ['RangeError', 'member two'],
+                ['AggregateError', 'batch failed'],
+            ]);
+            expect(events[1].exception.values).to.have.lengthOf(10);
+            expect(events[1].exception.values[9].value).to.eq('contains itself');
         });
 
         it('returns null without throwing when error is missing or not capturable', () => {
