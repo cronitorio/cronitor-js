@@ -117,10 +117,14 @@ monitor.ping({
     metrics: {
         duration: 100,
         count: 4500,
-        error_count: 10
+        error_count: 10,
+        queue_depth: 42,
+        quality_score: 0.87
     }
 });
 ```
+
+`metrics` accepts any metric name and value.
 
 ## Configuring Monitors
 
