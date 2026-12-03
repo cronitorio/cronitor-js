@@ -331,6 +331,31 @@ describe('Error Tracking', () => {
             }]]);
         });
 
+        it('caps fingerprint, release, environment and exception type', async () => {
+            const events = collectEvents(2);
+            const big = 'x'.repeat(2 * 1024 * 1024);
+            const client = Cronitor('api_key', {
+                dsn: 'https://ing_key@cronitor.link/1',
+                release: big,
+                environment: big,
+            });
+
+            const error = new Error('oversized fields');
+            error.name = big;
+            client.captureException(error, { fingerprint: new Array(100).fill(big) });
+            client.captureMessage('oversized env option', { fingerprint: big, env: big });
+            await client.flush();
+
+            const [withError, withMessage] = events;
+            expect(withError.fingerprint.map((part) => part.length)).to.deep.equal(new Array(32).fill(1024));
+            expect(withError.release).to.have.lengthOf(255);
+            expect(withError.environment).to.have.lengthOf(255);
+            expect(withError.exception.values[0].type).to.have.lengthOf(128);
+            expect(withMessage.fingerprint.map((part) => part.length)).to.deep.equal([1024]);
+            expect(withMessage.environment).to.have.lengthOf(255);
+            expect(JSON.stringify(withError).length).to.be.below(100 * 1024);
+        });
+
         it('trims oversized events without mutating the caller object', () => {
             const callerExtra = { huge: 'x'.repeat(1000 * 1024) };
             const event = {

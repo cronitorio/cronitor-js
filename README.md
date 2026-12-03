@@ -184,7 +184,7 @@ monitor.captureException(new Error('order failed'));
 monitor.captureMessage('Import finished with warnings', { level: 'warning' });
 ```
 
-`captureException` and `captureMessage` return the event id string, or `null` if nothing was sent (for example when `ingestKey` is not configured, or when called without an error or message). A value that is not an `Error`, such as a string passed to `captureException` or thrown by a wrapped function, is sent as text without a stack trace. Events include `error.cause` chains, the members of an `AggregateError` (up to 10 errors per event), V8 stack frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a string or an array of strings for custom grouping.
+`captureException` and `captureMessage` return the event id string, or `null` if nothing was sent (for example when `ingestKey` is not configured, or when called without an error or message). A value that is not an `Error`, such as a string passed to `captureException` or thrown by a wrapped function, is sent as text without a stack trace. Events include `error.cause` chains, the members of an `AggregateError` (up to 10 errors per event), V8 stack frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a string or an array of strings for custom grouping. Long values are cut: a fingerprint to 32 parts of 1,024 characters, `release` and `environment` to 255 characters, and an error name to 128.
 
 Call `await cronitor.flush(2000)` to wait for in-flight envelopes to settle (for example at the end of a serverless handler). `flush()` resolves to `true` if drained and `false` on timeout, and never throws.
 
