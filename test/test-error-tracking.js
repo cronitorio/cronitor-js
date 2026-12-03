@@ -986,11 +986,9 @@ describe('Error Tracking', () => {
             const client = Cronitor('api_key_yaml');
             const parsed = await client.readConfig({ path: './test/cronitor.yaml', output: true });
             expect(parsed).to.have.property('errors');
-            expect(parsed.errors['billing-error-spikes']).to.deep.include({
-                trigger: 'spike',
-                threshold: 25,
-                window: '5m',
-                per: 'fingerprint',
+            expect(parsed.errors['billing-errors']).to.deep.include({
+                error: { apps: ['app_0123456789abcdef'] },
+                assertions: ['error.new = 0', 'error.group_count < 25 over 5 minutes'],
             });
         });
     });

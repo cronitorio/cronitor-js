@@ -22,12 +22,12 @@ heartbeats:
                 complete: true
 
 errors:
-    billing-error-spikes:
-        trigger: spike
-        apps:
-            - app_0123456789abcdef
-        threshold: 25
-        window: 5m
-        per: fingerprint
+    billing-errors:
+        error:
+            apps:
+                - app_0123456789abcdef
+        assertions:
+            - error.new = 0
+            - error.group_count < 25 over 5 minutes
         notify:
             - default

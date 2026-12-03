@@ -205,9 +205,11 @@ declare namespace Cronitor {
         };
     }
 
+    type ErrorMonitorLevel = 'debug' | 'info' | 'warning' | 'error' | 'fatal';
+
     // Monitor configuration
     interface MonitorConfig {
-        type?: 'job' | 'check' | 'heartbeat' | 'errors';
+        type?: 'job' | 'check' | 'heartbeat' | 'error';
         key: string;
         schedule?: string;
         assertions?: string[];
@@ -221,12 +223,14 @@ declare namespace Cronitor {
             timeout?: number;
             follow_redirects?: boolean;
         };
-        trigger?: 'new' | 'regression' | 'spike';
-        apps?: string[];
-        filters?: Record<string, any>;
-        threshold?: number;
-        window?: string;
-        per?: string;
+        /** For `type: 'error'` monitors: the error events the monitor watches. An omitted field matches everything. */
+        error?: {
+            apps?: string[];
+            level?: ErrorMonitorLevel | ErrorMonitorLevel[];
+            handled?: boolean;
+            type?: string | string[];
+            message?: string | string[];
+        };
         tags?: string[];
         note?: string;
         grace_seconds?: number;

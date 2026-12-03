@@ -60,7 +60,7 @@ monitor.ping({ state: cronitor.Monitor.State.OK });
     await monitor.loadData();
 })();
 
-// Test: Monitor.put including type: 'errors'
+// Test: Monitor.put including type: 'error'
 (async () => {
     const singleMonitor = await cronitor.Monitor.put({
         type: 'job',
@@ -84,14 +84,16 @@ monitor.ping({ state: cronitor.Monitor.State.OK });
             key: 'deployment-heartbeat'
         },
         {
-            type: 'errors',
-            key: 'billing-error-spikes',
-            trigger: 'spike',
-            apps: ['app_0123456789abcdef'],
-            filters: { env: 'production' },
-            threshold: 25,
-            window: '5m',
-            per: 'fingerprint',
+            type: 'error',
+            key: 'billing-errors',
+            error: {
+                apps: ['app_0123456789abcdef'],
+                level: ['error', 'fatal'],
+                handled: false,
+                type: 'Billing*',
+                message: ['*timeout*']
+            },
+            assertions: ['error.new = 0', 'error.group_count < 25 over 5 minutes'],
             notify: ['devops-alerts']
         }
     ]);
