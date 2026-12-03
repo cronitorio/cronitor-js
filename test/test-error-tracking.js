@@ -624,6 +624,18 @@ describe('Error Tracking', () => {
             });
         });
 
+        it('leaves the frames of wrap() itself out of the stack trace', async () => {
+            const events = collectEvents(1);
+            nock('https://cronitor.link').get('/ping/api_key/frames-job').query(true).times(2).reply(200, 'ok');
+
+            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            await client.wrap('frames-job', () => { throw new Error('from the job'); })();
+
+            const files = events[0].exception.values[0].stacktrace.frames.map((frame) => frame.abs_path);
+            expect(files).to.include(__filename);
+            expect(files).to.not.include(require.resolve('../lib/cronitor'));
+        });
+
         it('captures a wrapped function that rejects with a non-Error value', async () => {
             const events = collectEvents(2);
             nock('https://cronitor.link').get('/ping/api_key/string-job').query(true).times(4).reply(200, 'ok');
