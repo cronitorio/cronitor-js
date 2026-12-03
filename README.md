@@ -202,6 +202,8 @@ try {
 }
 ```
 
+An error that was already sent, by `captureException` inside the job or by a nested wrapped function, is not sent a second time.
+
 Auto-capture defaults to `true`. Turn it off per client or per call:
 
 ```javascript

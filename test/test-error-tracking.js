@@ -467,6 +467,30 @@ describe('Error Tracking', () => {
             expect(envelopeScope.isDone()).to.be.true;
         });
 
+        it('sends an error once when it passes through nested wrappers', async () => {
+            const events = [];
+            nock('https://cronitor.link').get(/^\/ping\/api_key\//).query(true).times(4).reply(200, 'ok');
+            nock('https://cronitor.link')
+                .post('/e')
+                .times(3)
+                .reply(200, function (uri, requestBody) {
+                    events.push(decodeGzippedEnvelope(requestBody).event);
+                    return {};
+                });
+
+            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const boom = new Error('fails in the inner job');
+            const inner = client.wrap('inner-job', () => { throw boom; }, { rethrow: true });
+            const outer = client.wrap('outer-job', () => inner());
+
+            await outer();
+            expect(events.map((event) => event.tags['cronitor.monitor'])).to.deep.equal(['inner-job']);
+
+            client.captureException(boom);
+            await client.flush();
+            expect(events).to.have.lengthOf(2);
+        });
+
         it('respects per-call captureExceptions: false', async () => {
             nock('https://cronitor.link')
                 .get('/ping/api_key/opt-out-job')
