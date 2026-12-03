@@ -118,13 +118,13 @@ monitor.ping({
         duration: 100,
         count: 4500,
         error_count: 10,
-        queue_depth: 42, // custom metric: any named numeric measurement
+        queue_depth: 42,
         quality_score: 0.87
     }
 });
 ```
 
-Custom metric names (for example `queue_depth` or `quality_score`) use the same `metrics` object and are sent as repeated `metric=name:value` query params. Server-side, names are lowercased, max 63 characters, and may contain letters, numbers, underscores, and hyphens.
+`metrics` accepts any metric name and value.
 
 ## Configuring Monitors
 
