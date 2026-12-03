@@ -14,6 +14,15 @@ chai.use(sinonChai);
 
 const cronitor = require('../lib/cronitor')('apiKey123');
 
+describe('Package exports', () => {
+    it('keeps the import paths of 2.6.4', () => {
+        expect(require('cronitor')).to.eq(require('../lib/cronitor'));
+        expect(require('cronitor/lib/monitor')).to.eq(Monitor);
+        expect(require('cronitor/lib/errors.js')).to.eq(require('../lib/errors'));
+        expect(require('cronitor/package.json').name).to.eq('cronitor');
+    });
+});
+
 describe('Config Parser', () => {
     context('readConfig', () => {
 

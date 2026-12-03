@@ -9,7 +9,10 @@
       "types": "./index.d.ts",
       "require": "./lib/cronitor.js",
       "default": "./lib/cronitor.js"
-    }
+    },
+    "./lib/*.js": "./lib/*.js",
+    "./lib/*": "./lib/*.js",
+    "./package.json": "./package.json"
   },
   "engines": {
     "node": ">=14"
