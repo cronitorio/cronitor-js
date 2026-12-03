@@ -491,6 +491,50 @@ describe('Error Tracking', () => {
             expect(events).to.have.lengthOf(2);
         });
 
+        it('binds captures made inside overlapping runs to their own monitor and series', async () => {
+            const runSeries = {};
+            const events = {};
+            nock('https://cronitor.link')
+                .get(/^\/ping\/api_key\//)
+                .query(true)
+                .times(4)
+                .reply(function (uri) {
+                    runSeries[/\/ping\/api_key\/([^?]+)/.exec(uri)[1]] = /[?&]series=([^&]+)/.exec(uri)[1];
+                    return [200, 'ok'];
+                });
+            nock('https://cronitor.link')
+                .post('/e')
+                .times(4)
+                .reply(200, function (uri, requestBody) {
+                    const { event } = decodeGzippedEnvelope(requestBody);
+                    events[event.message.formatted] = event.tags;
+                    return {};
+                });
+
+            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const slow = client.wrap('slow-job', async () => {
+                await pause(30);
+                client.captureMessage('from slow');
+                new client.Monitor('slow-job').captureMessage('slow via monitor');
+            });
+            const fast = client.wrap('fast-job', async () => {
+                await pause(10);
+                client.captureMessage('from fast');
+                new client.Monitor('another-job').captureMessage('other monitor');
+            });
+
+            await Promise.all([slow(), fast()]);
+            await client.flush();
+
+            expect(events).to.deep.equal({
+                'from slow': { 'cronitor.monitor': 'slow-job', 'cronitor.series': runSeries['slow-job'] },
+                'slow via monitor': { 'cronitor.monitor': 'slow-job', 'cronitor.series': runSeries['slow-job'] },
+                'from fast': { 'cronitor.monitor': 'fast-job', 'cronitor.series': runSeries['fast-job'] },
+                'other monitor': { 'cronitor.monitor': 'another-job' },
+            });
+        });
+
         it('respects per-call captureExceptions: false', async () => {
             nock('https://cronitor.link')
                 .get('/ping/api_key/opt-out-job')

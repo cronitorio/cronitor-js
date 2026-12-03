@@ -202,6 +202,8 @@ try {
 }
 ```
 
+`captureException` and `captureMessage` calls made while the wrapped function runs, including after an `await`, are bound to the same monitor and run series. Explicit `monitor` and `series` options win, and a capture for a different monitor does not get the run's series.
+
 An error that was already sent, by `captureException` inside the job or by a nested wrapped function, is not sent a second time.
 
 Auto-capture defaults to `true`. Turn it off per client or per call:
