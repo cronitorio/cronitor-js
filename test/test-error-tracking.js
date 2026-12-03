@@ -1,5 +1,6 @@
 const chai = require('chai');
 const nock = require('nock');
+const util = require('util');
 const zlib = require('zlib');
 const Cronitor = require('../lib/cronitor');
 const Monitor = require('../lib/monitor');
@@ -167,6 +168,30 @@ describe('Error Tracking', () => {
 
             const droppedId = client.captureMessage('second while rate limited');
             expect(droppedId).to.be.null;
+        });
+
+        it('logs one short line without the ingest key or API key when a send fails', async () => {
+            nock('https://cronitor.link')
+                .post('/e')
+                .replyWithError({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 127.0.0.1:443' });
+
+            const lines = [];
+            const original = { warn: console.warn, error: console.error, log: console.log };
+            const record = (...args) => { lines.push(util.format(...args)); };
+            console.warn = record;
+            console.error = record;
+            console.log = record;
+            try {
+                const client = Cronitor('secret_api_key', { dsn: 'https://ing_secret_key@cronitor.link/1' });
+                client.captureMessage('collector is down');
+                await client.flush();
+            } finally {
+                Object.assign(console, original);
+            }
+
+            expect(lines).to.deep.equal([
+                'Cronitor could not send an envelope to https://cronitor.link/e: ECONNREFUSED connect ECONNREFUSED 127.0.0.1:443',
+            ]);
         });
     });
 
