@@ -100,7 +100,7 @@ describe('Error Tracking', () => {
             let capturedHeaders = null;
             let capturedBody = null;
 
-            const scope = nock('https://cronitor.link')
+            const scope = nock('https://ingest.example.com')
                 .post('/e')
                 .reply(function (uri, requestBody) {
                     capturedHeaders = this.req.headers;
@@ -109,7 +109,8 @@ describe('Error Tracking', () => {
                 });
 
             const client = Cronitor('secret_api_key', {
-                dsn: 'https://ing_abc123@cronitor.link/1',
+                ingestKey: 'ing_abc123',
+                ingestUrl: 'https://ingest.example.com',
                 release: '2.7.0',
                 environment: 'production',
             });
@@ -131,7 +132,7 @@ describe('Error Tracking', () => {
 
             const { envelopeHeader, itemHeader, event } = decodeGzippedEnvelope(capturedBody);
             expect(envelopeHeader.event_id).to.eq(eventId);
-            expect(envelopeHeader.dsn).to.eq('https://ing_abc123@cronitor.link/1');
+            expect(envelopeHeader.dsn).to.eq('https://ing_abc123@ingest.example.com/1');
             expect(envelopeHeader.sdk).to.deep.equal({ name: 'cronitor-js', version: '2.7.0' });
             expect(envelopeHeader.sent_at).to.match(/^\d{4}-\d{2}-\d{2}T.*Z$/);
 
@@ -143,6 +144,31 @@ describe('Error Tracking', () => {
             expect(event.release).to.eq('2.7.0');
             expect(event.environment).to.eq('production');
             expect(event.server_name).to.be.a('string');
+        });
+
+        it('reads the ingest key from CRONITOR_INGEST_KEY unless the ingestKey option is set', async () => {
+            const sentKeys = [];
+            nock('https://cronitor.link')
+                .post('/e')
+                .times(2)
+                .reply(function () {
+                    sentKeys.push(/sentry_key=([^,]+)/.exec(this.req.headers['x-sentry-auth'])[1]);
+                    return [200, {}];
+                });
+
+            process.env.CRONITOR_INGEST_KEY = 'key_from_env';
+            try {
+                const fromEnv = Cronitor('api_key');
+                fromEnv.captureMessage('env');
+                await fromEnv.flush();
+                const fromOption = Cronitor('api_key', { ingestKey: 'key_from_option' });
+                fromOption.captureMessage('option');
+                await fromOption.flush();
+            } finally {
+                delete process.env.CRONITOR_INGEST_KEY;
+            }
+
+            expect(sentKeys).to.deep.equal(['key_from_env', 'key_from_option']);
         });
 
         it('never falls back to apiKey when DSN is missing or invalid', async () => {
