@@ -42,7 +42,7 @@ cron.schedule('SendWelcomeEmail', '*/5 * * * *', () => {
 
 ### Monitor Any Function
 
-Cronitor can wrap any function with telemetry pings. If the wrapped function throws or rejects, Cronitor sends a `fail` ping, captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`), and rethrows the original error.
+Cronitor can wrap any function with telemetry pings. If the wrapped function throws or rejects, Cronitor sends a `fail` ping and captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`). The promise returned by the wrapper then resolves with `undefined`. Pass `{ rethrow: true }` to have it reject with the original error.
 
 ```javascript
 const cronitor = require('cronitor')('cronitor_api_key', {
@@ -190,7 +190,17 @@ Call `await cronitor.flush(2000)` to wait for in-flight envelopes to settle (for
 
 ### Exceptions inside `cronitor.wrap`
 
-When a function wrapped with `cronitor.wrap` throws or rejects, Cronitor sends a best-effort `fail` ping, captures an unhandled exception event bound to the same monitor key and run series, and rethrows the original error.
+When a function wrapped with `cronitor.wrap` throws or rejects, Cronitor sends a best-effort `fail` ping and captures an unhandled exception event bound to the same monitor key and run series. The wrapper's promise resolves with `undefined`, so a failing job does not become an unhandled rejection. To get the original error back, pass `rethrow: true`:
+
+```javascript
+const job = cronitor.wrap('import-orders', importOrders, { rethrow: true });
+
+try {
+    await job();
+} catch (err) {
+    // the error thrown by importOrders
+}
+```
 
 Auto-capture defaults to `true`. Turn it off per client or per call:
 

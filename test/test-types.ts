@@ -127,6 +127,7 @@ const wrappedFunction = cronitor.wrap('my-job', async () => {
 });
 const wrappedSync = cronitor.wrap('my-sync-job', (n: number) => n * 2, {
     captureExceptions: false,
+    rethrow: true,
 });
 (async () => {
     const result: string = await wrappedFunction();

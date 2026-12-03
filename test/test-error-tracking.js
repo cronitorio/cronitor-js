@@ -317,8 +317,8 @@ describe('Error Tracking', () => {
         });
     });
 
-    describe('wrap() auto-capture and rethrow', () => {
-        it('pings fail, captures unhandled exception, and rethrows on sync throw', async () => {
+    describe('wrap() auto-capture', () => {
+        it('pings fail, captures unhandled exception, and resolves with undefined on sync throw', async () => {
             let envelopeBody = null;
             const pingStates = [];
 
@@ -345,14 +345,7 @@ describe('Error Tracking', () => {
                 throw boom;
             });
 
-            let caught = null;
-            try {
-                await wrapped();
-            } catch (err) {
-                caught = err;
-            }
-
-            expect(caught).to.equal(boom);
+            expect(await wrapped()).to.equal(undefined);
             await client.flush();
             expect(pingScope.isDone()).to.be.true;
             expect(envelopeScope.isDone()).to.be.true;
@@ -367,7 +360,7 @@ describe('Error Tracking', () => {
             });
         });
 
-        it('pings fail, captures unhandled exception, and rejects on async rejection', async () => {
+        it('rejects with the original error on async rejection with rethrow: true', async () => {
             let envelopeBody = null;
             nock('https://cronitor.link')
                 .get('/ping/api_key/async-job')
@@ -386,7 +379,7 @@ describe('Error Tracking', () => {
             const boom = new Error('async failure');
             const wrapped = client.wrap('async-job', async () => {
                 throw boom;
-            });
+            }, { rethrow: true });
 
             let caught = null;
             try {
@@ -402,7 +395,7 @@ describe('Error Tracking', () => {
             expect(event.exception.values[0].value).to.eq('async failure');
         });
 
-        it('respects per-call captureExceptions: false while still rethrowing', async () => {
+        it('respects per-call captureExceptions: false', async () => {
             nock('https://cronitor.link')
                 .get('/ping/api_key/opt-out-job')
                 .query(true)
@@ -419,14 +412,7 @@ describe('Error Tracking', () => {
                 throw boom;
             }, { captureExceptions: false });
 
-            let caught = null;
-            try {
-                await wrapped();
-            } catch (err) {
-                caught = err;
-            }
-
-            expect(caught).to.equal(boom);
+            await wrapped();
             expect(await client.flush()).to.be.true;
             expect(envelopeScope.isDone()).to.be.false;
         });
@@ -451,14 +437,7 @@ describe('Error Tracking', () => {
                 throw boom;
             });
 
-            let caught = null;
-            try {
-                await wrapped();
-            } catch (err) {
-                caught = err;
-            }
-
-            expect(caught).to.equal(boom);
+            await wrapped();
             expect(await client.flush()).to.be.true;
             expect(envelopeScope.isDone()).to.be.false;
         });
@@ -478,13 +457,7 @@ describe('Error Tracking', () => {
                 const client = Cronitor('api_key');
                 const boom = new Error('no dsn');
                 const wrapped = client.wrap('no-dsn-job', () => { throw boom; });
-                let caught = null;
-                try {
-                    await wrapped();
-                } catch (err) {
-                    caught = err;
-                }
-                expect(caught).to.equal(boom);
+                await wrapped();
                 expect(await client.flush()).to.be.true;
                 expect(messages).to.deep.equal([]);
             } finally {

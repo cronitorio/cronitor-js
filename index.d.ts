@@ -42,7 +42,9 @@ declare namespace Cronitor {
         readConfig(options?: ConfigOptions & { output?: boolean }): Promise<boolean | any>;
 
         /**
-         * Wrap a function with Cronitor telemetry (run/complete/fail pings) and optional error capture
+         * Wrap a function with Cronitor telemetry (run/complete/fail pings) and optional error capture.
+         * When the function throws or rejects, the returned promise resolves with undefined,
+         * or rejects with the original error when `rethrow` is true.
          */
         wrap<T extends (...args: any[]) => any>(
             key: string,
@@ -111,6 +113,7 @@ declare namespace Cronitor {
 
     interface WrapOptions {
         captureExceptions?: boolean;
+        rethrow?: boolean;
     }
 
     type CaptureLevel = 'fatal' | 'critical' | 'error' | 'warning' | 'warn' | 'info' | 'debug';
