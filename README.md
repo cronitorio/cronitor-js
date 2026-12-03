@@ -190,7 +190,7 @@ Call `await cronitor.flush(2000)` to wait for in-flight envelopes to settle (for
 
 ### Exceptions inside `cronitor.wrap`
 
-When a function wrapped with `cronitor.wrap` throws or rejects, Cronitor sends a best-effort `fail` ping and captures an unhandled exception event bound to the same monitor key and run series. The wrapper's promise resolves with `undefined`, so a failing job does not become an unhandled rejection. To get the original error back, pass `rethrow: true`:
+When a function wrapped with `cronitor.wrap` throws or rejects, Cronitor sends a best-effort `fail` ping and captures an unhandled exception event bound to the same monitor key and run series. The wrapper waits up to 2 seconds for the event to be sent, so it is not lost when the process exits right after the job. Its promise then resolves with `undefined`, so a failing job does not become an unhandled rejection. To get the original error back, pass `rethrow: true`:
 
 ```javascript
 const job = cronitor.wrap('import-orders', importOrders, { rethrow: true });

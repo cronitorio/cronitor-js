@@ -395,6 +395,27 @@ describe('Error Tracking', () => {
             expect(event.exception.values[0].value).to.eq('async failure');
         });
 
+        it('waits for the captured event to be sent before the wrapper settles', async () => {
+            nock('https://cronitor.link')
+                .get('/ping/api_key/short-lived-job')
+                .query(true)
+                .times(2)
+                .reply(200, 'ok');
+
+            const envelopeScope = nock('https://cronitor.link')
+                .post('/e')
+                .delay(50)
+                .reply(200, {});
+
+            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const wrapped = client.wrap('short-lived-job', () => {
+                throw new Error('last thing this process does');
+            });
+
+            await wrapped();
+            expect(envelopeScope.isDone()).to.be.true;
+        });
+
         it('respects per-call captureExceptions: false', async () => {
             nock('https://cronitor.link')
                 .get('/ping/api_key/opt-out-job')
