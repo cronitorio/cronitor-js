@@ -208,6 +208,23 @@ describe('Error Tracking', () => {
             expect(droppedId).to.be.null;
         });
 
+        it('does not follow a redirect to another host', async () => {
+            nock('https://cronitor.link').post('/e').reply(307, '', { Location: 'https://elsewhere.example.com/e' });
+            const elsewhere = nock('https://elsewhere.example.com').post('/e').reply(200, {});
+
+            const originalWarn = console.warn;
+            console.warn = () => undefined;
+            try {
+                const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+                client.captureMessage('redirected');
+                await client.flush();
+            } finally {
+                console.warn = originalWarn;
+            }
+
+            expect(elsewhere.isDone()).to.be.false;
+        });
+
         it('reports a rejected ingest key once', async () => {
             nock('https://cronitor.link').post('/e').times(2).reply(403, {});
 
