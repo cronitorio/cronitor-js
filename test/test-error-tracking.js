@@ -208,6 +208,27 @@ describe('Error Tracking', () => {
             expect(droppedId).to.be.null;
         });
 
+        it('reports a rejected ingest key once', async () => {
+            nock('https://cronitor.link').post('/e').times(2).reply(403, {});
+
+            const lines = [];
+            const originalWarn = console.warn;
+            console.warn = (...args) => { lines.push(util.format(...args)); };
+            try {
+                const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+                client.captureMessage('first');
+                await client.flush();
+                client.captureMessage('second');
+                await client.flush();
+            } finally {
+                console.warn = originalWarn;
+            }
+
+            expect(lines).to.deep.equal([
+                'Cronitor rejected the ingest key (HTTP 403). Check ingestKey or CRONITOR_INGEST_KEY.',
+            ]);
+        });
+
         it('logs one short line without the ingest key or API key when a send fails', async () => {
             nock('https://cronitor.link')
                 .post('/e')
