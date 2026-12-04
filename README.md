@@ -411,6 +411,8 @@ const cronitor = require('cronitor')(
     });
 ```
 
+Create one client per process. Clients share their monitor state: `cronitor.Monitor` and `cronitor.Event` are the same classes for every client, and they use the API key, environment, `ingestUrl` host and timeouts of the client created last. With two clients, the pings of both (including the pings sent by `cronitor.wrap`) and their `Monitor` calls go to the second client's account. Error events sent with `captureException` and `captureMessage`, and the `ErrorApp` and `ErrorGroup` classes, use the settings of the client they are called on.
+
 ## Upgrading to 3.0
 
 Version 3.0 adds error tracking and has four breaking changes for code written against 2.x.
