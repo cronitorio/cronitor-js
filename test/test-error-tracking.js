@@ -215,6 +215,33 @@ describe('Error Tracking', () => {
             ]);
         });
 
+        it('logs a failed send once until a send succeeds', async () => {
+            const collector = nock('https://cronitor.link');
+            collector.post('/e').replyWithError({ code: 'ECONNRESET', message: 'socket hang up' });
+            collector.post('/e').reply(503, '');
+            collector.post('/e').reply(200, {});
+            collector.post('/e').reply(503, '');
+            collector.post('/e').reply(500, '');
+
+            const lines = [];
+            const originalWarn = console.warn;
+            console.warn = (...args) => { lines.push(util.format(...args)); };
+            try {
+                const client = Cronitor('api_key', { ingestKey: 'ing_key' });
+                for (let i = 0; i < 5; i++) {
+                    client.captureMessage(`send ${i}`);
+                    await client.flush();
+                }
+            } finally {
+                console.warn = originalWarn;
+            }
+
+            expect(lines).to.deep.equal([
+                'Cronitor could not send an envelope to https://cronitor.link/e: ECONNRESET socket hang up',
+                'Cronitor rejected an envelope with HTTP 503.',
+            ]);
+        });
+
         it('does not follow a redirect to another host', async () => {
             nock('https://cronitor.link').post('/e').reply(307, '', { Location: 'https://elsewhere.example.com/e' });
             const elsewhere = nock('https://elsewhere.example.com').post('/e').reply(200, {});
