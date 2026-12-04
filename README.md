@@ -9,6 +9,7 @@ In this guide:
 - [Installation](#Installation)
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
+- [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
 
@@ -39,18 +40,23 @@ cron.schedule('SendWelcomeEmail', '*/5 * * * *', () => {
 });
 ```
 
+A job scheduled this way that throws or rejects is reported to Cronitor (a `fail` ping, and an error event when `ingestKey` is configured) and the error stops there: it is not passed on to the cron library, so one failing run does not end the process.
+
 ### Monitor Any Function
 
-Cronitor can wrap any function with telemetry pings.
+Cronitor can wrap any function with telemetry pings. If the wrapped function throws or rejects, Cronitor sends a `fail` ping and captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`). The promise returned by the wrapper then rejects with the original error. Pass `{ rethrow: false }` to have it resolve with `undefined`.
 
 ```javascript
-const cronitor = require('cronitor')('cronitor_api_key');
+const cronitor = require('cronitor')('cronitor_api_key', {
+    ingestKey: '<ingest_key>',
+});
 
 let asyncWorker = cronitor.wrap('background-worker', async () => {
     // do some async work
 });
 
 // cronitor will track the start and end time and state (promise resolved or rejected).
+// If the function fails, this rejects with its error after the fail ping is sent.
 await asyncWorker();
 ```
 
@@ -126,6 +132,135 @@ monitor.ping({
 
 `metrics` accepts any metric name and value.
 
+## Error Tracking
+
+Cronitor captures exceptions and messages natively and sends them in the background without blocking or throwing into your application code.
+
+Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` (or `CRONITOR_INGEST_URL`) is the host that receives both telemetry pings and error events. It is optional and defaults to `https://cronitor.link`; set it to `https://eu.cronitor.link` to use the EU host. Error events are posted to `/e` on that host. An API key is not required for capture.
+
+```javascript
+const cronitor = require('cronitor')({
+    ingestKey: '<ingest_key>',                    // or CRONITOR_INGEST_KEY
+    // ingestUrl: 'https://cronitor.link',        // optional, or CRONITOR_INGEST_URL
+    environment: 'production',                    // optional, or CRONITOR_ENVIRONMENT
+    release: '2.7.0',                             // optional, or CRONITOR_RELEASE
+});
+```
+
+TypeScript:
+
+```typescript
+import Cronitor from 'cronitor';
+
+const cronitor = Cronitor({
+    ingestKey: process.env.INGEST_KEY,
+    environment: 'production',
+    release: '2.7.0',
+});
+```
+
+### Capturing exceptions and messages
+
+```javascript
+try {
+    await importOrders();
+} catch (err) {
+    cronitor.captureException(err, {
+        monitor: 'import-orders',
+        level: 'error',
+        tags: { region: 'us-east-1' },
+        extra: { batch: 42 },
+        fingerprint: ['import-orders', 'timeout'],
+    });
+}
+
+cronitor.captureMessage('Disk 90% full', {
+    level: 'warning',
+    tags: { host: 'worker-1' },
+    extra: { mount: '/var' },
+    fingerprint: 'disk-space-warning',
+});
+
+// bound to a monitor and its environment
+const monitor = new cronitor.Monitor('import-orders');
+monitor.captureException(new Error('order failed'));
+monitor.captureMessage('Import finished with warnings', { level: 'warning' });
+```
+
+`captureException` and `captureMessage` return the event id string, or `null` if nothing was sent (for example when `ingestKey` is not configured, or when called without an error or message). A value that is not an `Error`, such as a string passed to `captureException` or thrown by a wrapped function, is sent as text without a stack trace. Events include `error.cause` chains, the members of an `AggregateError` (up to 10 errors per event), V8 stack frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a string or an array of strings for custom grouping. Long values are cut: a fingerprint to 32 parts of 1,024 characters, `release` and `environment` to 255 characters, and an error name to 128.
+
+Call `await cronitor.flush(2000)` to wait for in-flight envelopes to settle (for example at the end of a serverless handler). `flush()` resolves to `true` if drained and `false` on timeout, and never throws. At most 64 events are sent at the same time; an event captured while 64 are waiting for a response is dropped, the capture call returns `null`, and a warning is logged. When an event cannot be sent (a connection error, a timeout, or a response that is not a success), one warning is logged with `console.warn`; later failures are silent until an event is sent successfully.
+
+### Exceptions inside `cronitor.wrap`
+
+When a function wrapped with `cronitor.wrap` throws or rejects, Cronitor sends a best-effort `fail` ping and captures an unhandled exception event bound to the same monitor key and run series. The wrapper waits up to 2 seconds for the event to be sent, so it is not lost when the process exits right after the job. Its promise then rejects with the original error:
+
+```javascript
+const job = cronitor.wrap('import-orders', importOrders);
+
+try {
+    await job();
+} catch (err) {
+    // the error thrown by importOrders
+}
+```
+
+A wrapped function that is called without `await` or `.catch()`, for example from `setInterval`, turns a failure into an unhandled rejection, which ends a Node.js process by default. Pass `rethrow: false` to have the wrapper resolve with `undefined` when the function fails:
+
+```javascript
+setInterval(cronitor.wrap('poll-queue', pollQueue, { rethrow: false }), 60000);
+```
+
+Jobs scheduled through `cronitor.wraps(...)` always use `rethrow: false`.
+
+`captureException` and `captureMessage` calls made while the wrapped function runs, including after an `await`, are bound to the same monitor and run series. Explicit `monitor` and `series` options win, and a capture for a different monitor does not get the run's series.
+
+An error that was already sent, by `captureException` inside the job or by a nested wrapped function, is not sent a second time.
+
+Auto-capture defaults to `true`. Turn it off per client or per call:
+
+```javascript
+const cronitor = require('cronitor')('cronitor_api_key', {
+    ingestKey: '<ingest_key>',
+    captureExceptions: false,
+});
+
+const job = cronitor.wrap('import-orders', importOrders, { captureExceptions: false });
+```
+
+### Managing Error Apps and Error Groups
+
+Use `cronitor.ErrorApp` and `cronitor.ErrorGroup` with your REST API key:
+
+```javascript
+const cronitor = require('cronitor')('apiKey123');
+
+// Create and manage Error Apps
+const app = await cronitor.ErrorApp.create({ name: 'Billing API' });
+console.log(app.key, app.ingest_key, app.ingest_url);
+
+const apps = await cronitor.ErrorApp.list({ page: 1, pageSize: 50 });
+await app.update({ name: 'Payments API' });
+await app.rotateKey(); // refreshes app.ingest_key; the old key stops working immediately
+await app.delete();
+
+// Query and triage Error Groups
+const groups = await cronitor.ErrorGroup.list({
+    app: 'app_0123456789abcdef',
+    status: 'open',
+    env: 'production',
+});
+const group = new cronitor.ErrorGroup('err_0123456789abcdef');
+await group.loadData();
+console.log(group.data.title);
+await group.update({ status: 'resolved', env: 'production' });
+
+const events = await group.events({ env: 'production', limit: 25 });
+const event = await group.event(events.data[0].event_id);
+```
+
+`ErrorApp.list` and `ErrorGroup.list` return one page by default. Pass `autoPaginate: true` to fetch every page. `pageSize` defaults to 50 and a value above 200, the largest page the API returns, is sent as 200.
+
 ## Configuring Monitors
 
 ### Yaml Configuration File
@@ -145,7 +280,7 @@ cronitor.generateConfig({path: './cronitor.yaml'}); // generate a new config fil
 
 ```
 
-The `cronitor.yaml` file includes three top level keys `jobs`, `checks`, `heartbeats`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes).
+The `cronitor.yaml` file includes four top level keys `jobs`, `checks`, `heartbeats`, and `errors`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes). Monitors under `errors` have `type: 'error'`; their `error` object and `error.*` assertions are described in the [Errors API](https://cronitor.io/docs/errors-api#error-alerting-typeerror-monitors) documentation.
 
 ```yaml
 jobs:
@@ -187,6 +322,18 @@ heartbeats:
             alerts: ['deploys-slack']
             events: true # send alert when the event occurs
 
+errors:
+    billing-errors:
+        error: # which error events this monitor watches
+            apps:
+                - app_0123456789abcdef
+            level: [error, fatal]
+        assertions: # when it alerts
+            - error.new = 0
+            - error.group_count < 25 over 5 minutes
+        notify:
+            - devops-alert-pagerduty
+
 ```
 
 #### Async Uploads
@@ -221,7 +368,15 @@ const uptimeMonitor = await cronitor.Monitor.put({
         'response.code = 200',
         'response.time < 600ms'
     ]
-})
+});
+
+const errorMonitor = await cronitor.Monitor.put({
+    type: 'error',
+    key: 'new-billing-errors',
+    error: { apps: ['app_0123456789abcdef'] },
+    assertions: ['error.new = 0'],
+    notify: ['devops-alerts-slack']
+});
 ```
 
 ### Pause, Reset, Delete
@@ -237,9 +392,9 @@ monitor.delete() // destroy the monitor
 
 ## Package Configuration
 
-The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `api_version`, an `environment`, a request `timeout`, and a cronitor `region`.
+The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `apiVersion`, an `environment`, a `timeout` for calls to the Cronitor REST API (milliseconds, default 10000), an `ingestTimeout` for pings and error events (milliseconds, default 5000), an `ingestUrl` (the host for pings and error events), an Error App `ingestKey`, a `release`, and `captureExceptions` (default `true`).
 
-These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_REGION`.
+These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_INGEST_TIMEOUT`, `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, and `CRONITOR_RELEASE`. An option passed in code takes precedence over its environment variable.
 
 ```javascript
 const cronitor = require('cronitor')(
@@ -247,10 +402,25 @@ const cronitor = require('cronitor')(
     {
         apiVersion: '2020-10-01',
         environment: 'staging',
-        timeout: 5000,
-        region: 'eu'
+        timeout: 10000,      // REST API calls
+        ingestTimeout: 5000, // pings and error events
+        ingestUrl: 'https://eu.cronitor.link', // EU host for pings and error events; the default is https://cronitor.link
+        ingestKey: '<ingest_key>',
+        release: '2.7.0',
+        captureExceptions: true,
     });
 ```
+
+Create one client per process. Clients share their monitor state: `cronitor.Monitor` and `cronitor.Event` are the same classes for every client, and they use the API key, environment, `ingestUrl` host and timeouts of the client created last. With two clients, the pings of both (including the pings sent by `cronitor.wrap`) and their `Monitor` calls go to the second client's account. Error events sent with `captureException` and `captureMessage`, and the `ErrorApp` and `ErrorGroup` classes, use the settings of the client they are called on.
+
+## Upgrading to 3.0
+
+Version 3.0 adds error tracking and has four breaking changes for code written against 2.x.
+
+- **`cronitor.wrap` re-throws.** When the wrapped function throws or rejects, the promise returned by the wrapper rejects with that error after the `fail` ping is sent. In 2.x it resolved with `undefined`. Handle the rejection where you call the wrapped function, or pass `{ rethrow: false }` to keep the 2.x outcome: `cronitor.wrap('key', fn, { rethrow: false })`. A wrapped function that is called without `await` or `.catch()`, for example one passed to `setInterval`, needs one of the two: an unhandled rejection ends a Node.js process. Jobs scheduled with `cronitor.schedule` or `cronitor.job` after `cronitor.wraps(...)` are not affected; their errors are reported and not passed on.
+- **`region` and `CRONITOR_REGION` are removed.** They are ignored and one warning is logged. To use the EU host, set `ingestUrl: 'https://eu.cronitor.link'` or `CRONITOR_INGEST_URL=https://eu.cronitor.link`. Without it, pings go to the default host, `https://cronitor.link`. `ingestUrl` is the host for both pings and error events.
+- **Pings use `ingestTimeout`, not `timeout`.** `ingestTimeout` (`CRONITOR_INGEST_TIMEOUT`, milliseconds, default 5000) applies to pings and error events. `timeout` (`CRONITOR_TIMEOUT`, milliseconds, default 10000) applies only to calls to the Cronitor REST API. If you set `timeout` to control how long a ping may take, set `ingestTimeout` to that value. With neither set, a ping times out after 5 seconds; in 2.x it was 10.
+- **`cronitor.wrap` passes every argument.** The wrapper calls your function with all of the arguments it receives. In 2.x it passed only the first.
 
 
 ## Contributing

@@ -20,3 +20,14 @@ heartbeats:
                 - default
             events:
                 complete: true
+
+errors:
+    billing-errors:
+        error:
+            apps:
+                - app_0123456789abcdef
+        assertions:
+            - error.new = 0
+            - error.group_count < 25 over 5 minutes
+        notify:
+            - default

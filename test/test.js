@@ -6,6 +6,7 @@ const Monitor = require('../lib/monitor'),
     fs = require('fs').promises,
     yaml = require('js-yaml'),
     nock = require('nock'),
+    util = require('util'),
     expect = chai.expect;
 
 
@@ -13,6 +14,15 @@ sinonStubPromise(sinon);
 chai.use(sinonChai);
 
 const cronitor = require('../lib/cronitor')('apiKey123');
+
+describe('Package exports', () => {
+    it('keeps the import paths of 2.6.4', () => {
+        expect(require('cronitor')).to.eq(require('../lib/cronitor'));
+        expect(require('cronitor/lib/monitor')).to.eq(Monitor);
+        expect(require('cronitor/lib/errors.js')).to.eq(require('../lib/errors'));
+        expect(require('cronitor/package.json').name).to.eq('cronitor');
+    });
+});
 
 describe('Config Parser', () => {
     context('readConfig', () => {
@@ -154,7 +164,7 @@ describe('Telemetry API', () => {
 
                 expect(pingStub).to.be.calledWith(
                     monitor._api.pingUrl(monitor.key),
-                    { params, paramsSerializer: sinon.match.any });
+                    { timeout: 5000, params, paramsSerializer: sinon.match.any });
                 done();
             });
         });
@@ -194,13 +204,82 @@ describe('Monitor', () => {
         done();
     });
 
-    it('should use eu subdomain when region is set to eu', function(done) {
-        const euCronitor = require('../lib/cronitor')('apiKey123', { region: 'eu' });
-        const monitor = new euCronitor.Monitor('a-key');
-        const stub = sinon.stub(monitor._api.axios, 'get');
-        monitor.ok();
-        expect(stub).to.be.calledWith('https://eu.cronitor.link/ping/apiKey123/a-key');
-        done();
+    it('should send pings and envelopes to the ingestUrl host', function() {
+        const previousApi = Monitor._api;
+        try {
+            const euCronitor = require('../lib/cronitor')('apiKey123', { ingestKey: 'ing_key', ingestUrl: 'eu.cronitor.link/proxy/' });
+            expect(euCronitor._api.pingUrl('a-key')).to.eq('https://eu.cronitor.link/proxy/ping/apiKey123/a-key');
+            expect(euCronitor._transport._credentials().url).to.eq('https://eu.cronitor.link/proxy/e');
+        } finally {
+            Monitor._api = previousApi;
+        }
+    });
+
+    it('should time out pings with ingestTimeout, not timeout', async function() {
+        const previousApi = Monitor._api;
+        process.env.CRONITOR_INGEST_TIMEOUT = '1500';
+        try {
+            const Cronitor = require('../lib/cronitor');
+            expect(Cronitor('apiKey123', { timeout: 30000 })._api.ingestTimeout).to.eq(1500);
+            delete process.env.CRONITOR_INGEST_TIMEOUT;
+            expect(Cronitor('apiKey123', { timeout: 30000 })._api.ingestTimeout).to.eq(5000);
+            expect(Cronitor('apiKey123', { ingestTimeout: 'soon' })._api.ingestTimeout).to.eq(5000);
+            expect(Cronitor('apiKey123', { ingestTimeout: -1 })._api.ingestTimeout).to.eq(5000);
+
+            const client = Cronitor('apiKey123', { timeout: 30000, ingestTimeout: 1234 });
+            const monitor = new client.Monitor('a-key');
+            const stub = sinon.stub(monitor._api.axios, 'get').resolves({});
+            await monitor.ping();
+            expect(stub.firstCall.args[1].timeout).to.eq(1234);
+        } finally {
+            delete process.env.CRONITOR_INGEST_TIMEOUT;
+            Monitor._api = previousApi;
+        }
+    });
+
+    it('should not print the API key when a ping fails', async function() {
+        const previousApi = Monitor._api;
+        const lines = [];
+        const originalError = console.error;
+        console.error = (...args) => { lines.push(util.format(...args)); };
+        try {
+            const client = require('../lib/cronitor')('secretApiKey');
+            nock('https://cronitor.link').get('/ping/secretApiKey/a-key').query(true).reply(500, '');
+            const sent = await new client.Monitor('a-key').ping();
+            nock('https://cronitor.link').get('/ping/secretApiKey/a-key').query(true)
+                .replyWithError('connect failed for https://cronitor.link/ping/secretApiKey/a-key');
+            await new client.Monitor('a-key').ping();
+            expect(sent).to.eq(false);
+        } finally {
+            console.error = originalError;
+            Monitor._api = previousApi;
+            nock.cleanAll();
+        }
+
+        expect(lines).to.deep.equal([
+            'Cronitor ping for monitor a-key failed: ERR_BAD_RESPONSE Request failed with status code 500',
+            'Cronitor ping for monitor a-key failed: connect failed for https://cronitor.link/ping/<api key>/a-key',
+        ]);
+    });
+
+    it('should ignore the removed region setting and say once what replaces it', function() {
+        const previousApi = Monitor._api;
+        const lines = [];
+        const originalWarn = console.warn;
+        console.warn = (...args) => { lines.push(args.join(' ')); };
+        process.env.CRONITOR_REGION = 'eu';
+        try {
+            const withOption = require('../lib/cronitor')('apiKey123', { region: 'eu' });
+            const withEnv = require('../lib/cronitor')('apiKey123');
+            expect(withOption._api.pingUrl('a-key')).to.eq('https://cronitor.link/ping/apiKey123/a-key');
+            expect(withEnv._api.pingUrl('a-key')).to.eq('https://cronitor.link/ping/apiKey123/a-key');
+        } finally {
+            delete process.env.CRONITOR_REGION;
+            console.warn = originalWarn;
+            Monitor._api = previousApi;
+        }
+        expect(lines).to.have.lengthOf(1);
+        expect(lines[0]).to.include('region').and.include('ingestUrl').and.include('https://eu.cronitor.link');
     });
 
     it('should load monitor data', async function() {
