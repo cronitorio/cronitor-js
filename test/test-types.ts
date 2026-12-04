@@ -12,17 +12,17 @@ const cronitorWithConfig = cronitorCjs('api_key_123', {
     environment: 'staging',
     timeout: 5000,
     region: 'eu',
-    dsn: 'https://ing_abc123@cronitor.link/1',
+    ingestKey: 'ing_abc123',
     release: '2.7.0',
     captureExceptions: true,
 });
-const cronitorDsnOnly = Cronitor({
-    dsn: 'https://ing_abc123@cronitor.link/1',
+const cronitorIngestKeyOnly = Cronitor({
+    ingestKey: 'ing_abc123',
     environment: 'production',
     release: '2.7.0',
 });
 const cronitorUndefinedKey = Cronitor(undefined, {
-    dsn: 'https://ing_abc123@cronitor.link/1',
+    ingestKey: 'ing_abc123',
 });
 
 // Test: Monitor creation

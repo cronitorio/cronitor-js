@@ -102,7 +102,6 @@ declare namespace Cronitor {
         region?: string;
         ingestKey?: string;
         ingestUrl?: string;
-        dsn?: string;
         release?: string;
         captureExceptions?: boolean;
     }

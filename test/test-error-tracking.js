@@ -51,59 +51,19 @@ describe('Error Tracking', () => {
         Event._api = previousEventApi;
     });
 
-    describe('DSN parsing', () => {
-        it('parses a standard DSN', () => {
-            const parsed = ingest.parseDsn('https://ing_abc123@cronitor.link/1');
-            expect(parsed).to.deep.equal({
+    describe('Ingest key and URL', () => {
+        it('builds the envelope URL and dsn header from the ingest key and ingest URL', () => {
+            expect(ingest.credentialsFromKey('ing_abc123')).to.deep.equal({
                 ingestKey: 'ing_abc123',
                 url: 'https://cronitor.link/e',
                 publicDsn: 'https://ing_abc123@cronitor.link/1',
             });
-        });
-
-        it('ignores trailing slashes', () => {
-            const parsed = ingest.parseDsn('https://ing_abc123@cronitor.link/42/');
-            expect(parsed).to.deep.equal({
-                ingestKey: 'ing_abc123',
-                url: 'https://cronitor.link/e',
-                publicDsn: 'https://ing_abc123@cronitor.link/42',
-            });
-        });
-
-        it('supports custom host and port', () => {
-            const parsed = ingest.parseDsn('http://dev_key@localhost:9100/1');
-            expect(parsed).to.deep.equal({
+            expect(ingest.credentialsFromKey('dev_key', 'http://localhost:9100/prefix/')).to.deep.equal({
                 ingestKey: 'dev_key',
-                url: 'http://localhost:9100/e',
-                publicDsn: 'http://dev_key@localhost:9100/1',
+                url: 'http://localhost:9100/prefix/e',
+                publicDsn: 'http://dev_key@localhost:9100/prefix/1',
             });
-        });
-
-        it('ignores optional secret in DSN', () => {
-            const parsed = ingest.parseDsn('https://pub_key:secret@cronitor.link/42');
-            expect(parsed).to.deep.equal({
-                ingestKey: 'pub_key',
-                url: 'https://cronitor.link/e',
-                publicDsn: 'https://pub_key@cronitor.link/42',
-            });
-        });
-
-        it('defaults missing project path to 1', () => {
-            const parsed = ingest.parseDsn('https://ing_abc123@cronitor.link');
-            expect(parsed).to.deep.equal({
-                ingestKey: 'ing_abc123',
-                url: 'https://cronitor.link/e',
-                publicDsn: 'https://ing_abc123@cronitor.link/1',
-            });
-        });
-
-        it('returns null for empty or invalid DSNs', () => {
-            expect(ingest.parseDsn(null)).to.be.null;
-            expect(ingest.parseDsn('')).to.be.null;
-            expect(ingest.parseDsn('   ')).to.be.null;
-            expect(ingest.parseDsn('not-a-url')).to.be.null;
-            expect(ingest.parseDsn('ftp://key@cronitor.link/1')).to.be.null;
-            expect(ingest.parseDsn('https://cronitor.link/1')).to.be.null;
+            expect(ingest.credentialsFromKey('ing_abc123', 'eu.cronitor.link').url).to.eq('https://eu.cronitor.link/e');
         });
     });
 
@@ -183,14 +143,21 @@ describe('Error Tracking', () => {
             expect(sentKeys).to.deep.equal(['key_from_env', 'key_from_option']);
         });
 
-        it('never falls back to apiKey when DSN is missing or invalid', async () => {
-            const clientNoDsn = Cronitor('api_key_only', { dsn: null });
-            const clientBadDsn = Cronitor('api_key_only', { dsn: 'invalid-dsn' });
-
-            expect(clientNoDsn.captureMessage('hello')).to.be.null;
-            expect(clientBadDsn.captureException(new Error('boom'))).to.be.null;
-            expect(await clientNoDsn.flush()).to.be.true;
-            expect(await clientBadDsn.flush()).to.be.true;
+        it('captures only with an ingest key, never the API key, a dsn option or CRONITOR_DSN', () => {
+            const messages = [];
+            const originalError = console.error;
+            console.error = (...args) => { messages.push(util.format(...args)); };
+            process.env.CRONITOR_DSN = 'https://ing_env@cronitor.link/1';
+            try {
+                expect(Cronitor('api_key_only').captureMessage('hello')).to.be.null;
+                expect(Cronitor('api_key_only', { dsn: 'https://ing_opt@cronitor.link/1' }).captureMessage('hello')).to.be.null;
+                const dsnAsKey = Cronitor('api_key_only', { ingestKey: 'https://ing_opt@cronitor.link/1' });
+                expect(dsnAsKey.captureException(new Error('boom'))).to.be.null;
+            } finally {
+                delete process.env.CRONITOR_DSN;
+                console.error = originalError;
+            }
+            expect(messages.join('\n')).to.not.match(/dsn/i);
         });
 
         it('swallows HTTP errors and 429 rate limits without throwing', async () => {
@@ -198,7 +165,7 @@ describe('Error Tracking', () => {
                 .post('/e')
                 .reply(429, {}, { 'Retry-After': '30' });
 
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             const firstId = client.captureMessage('first');
             expect(firstId).to.be.a('string');
             expect(await client.flush()).to.be.true;
@@ -215,7 +182,7 @@ describe('Error Tracking', () => {
             const originalWarn = console.warn;
             console.warn = () => undefined;
             try {
-                const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+                const client = Cronitor('api_key', { ingestKey: 'ing_key' });
                 client.captureMessage('redirected');
                 await client.flush();
             } finally {
@@ -232,7 +199,7 @@ describe('Error Tracking', () => {
             const originalWarn = console.warn;
             console.warn = (...args) => { lines.push(util.format(...args)); };
             try {
-                const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+                const client = Cronitor('api_key', { ingestKey: 'ing_key' });
                 client.captureMessage('first');
                 await client.flush();
                 client.captureMessage('second');
@@ -258,7 +225,7 @@ describe('Error Tracking', () => {
             console.error = record;
             console.log = record;
             try {
-                const client = Cronitor('secret_api_key', { dsn: 'https://ing_secret_key@cronitor.link/1' });
+                const client = Cronitor('secret_api_key', { ingestKey: 'ing_secret_key' });
                 client.captureMessage('collector is down');
                 await client.flush();
             } finally {
@@ -282,7 +249,7 @@ describe('Error Tracking', () => {
                 });
 
             const client = Cronitor('api_key', {
-                dsn: 'https://ing_key@cronitor.link/1',
+                ingestKey: 'ing_key',
                 environment: 'staging',
             });
 
@@ -332,7 +299,7 @@ describe('Error Tracking', () => {
 
         it('sends the members of an aggregate error ahead of it, within the cap on values', async () => {
             const events = collectEvents(2);
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
 
             const first = new TypeError('member one', { cause: new Error('root of one') });
             client.captureException(new AggregateError([first, new RangeError('member two')], 'batch failed'));
@@ -356,7 +323,7 @@ describe('Error Tracking', () => {
 
         it('returns null when the error is missing and sends a synthetic exception for a non-Error value', async () => {
             const events = collectEvents(1);
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             expect(client.captureException()).to.be.null;
             expect(client.captureException(null)).to.be.null;
             expect(client.captureException({ code: 5 })).to.be.a('string');
@@ -373,7 +340,7 @@ describe('Error Tracking', () => {
             const events = collectEvents(2);
             const big = 'x'.repeat(2 * 1024 * 1024);
             const client = Cronitor('api_key', {
-                dsn: 'https://ing_key@cronitor.link/1',
+                ingestKey: 'ing_key',
                 release: big,
                 environment: big,
             });
@@ -434,7 +401,7 @@ describe('Error Tracking', () => {
                 });
 
             const client = Cronitor('api_key', {
-                dsn: 'https://ing_key@cronitor.link/1',
+                ingestKey: 'ing_key',
                 environment: 'production',
             });
             const monitor = new client.Monitor('nightly-job');
@@ -462,7 +429,7 @@ describe('Error Tracking', () => {
 
     describe('Monitor-bound capture', () => {
         it('returns null instead of throwing when options accessors throw', () => {
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             const monitor = new client.Monitor('my-job');
             const badOpts = {};
             Object.defineProperty(badOpts, 'tags', {
@@ -496,7 +463,7 @@ describe('Error Tracking', () => {
                     return {};
                 });
 
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             const boom = new Error('sync failure');
             const wrapped = client.wrap('sync-job', () => {
                 throw boom;
@@ -532,7 +499,7 @@ describe('Error Tracking', () => {
                     return {};
                 });
 
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             const boom = new Error('async failure');
             const wrapped = client.wrap('async-job', async () => {
                 throw boom;
@@ -564,7 +531,7 @@ describe('Error Tracking', () => {
                 .delay(50)
                 .reply(200, {});
 
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             const wrapped = client.wrap('short-lived-job', () => {
                 throw new Error('last thing this process does');
             });
@@ -584,7 +551,7 @@ describe('Error Tracking', () => {
                     return {};
                 });
 
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             const boom = new Error('fails in the inner job');
             const inner = client.wrap('inner-job', () => { throw boom; }, { rethrow: true });
             const outer = client.wrap('outer-job', () => inner());
@@ -617,7 +584,7 @@ describe('Error Tracking', () => {
                     return {};
                 });
 
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
             const slow = client.wrap('slow-job', async () => {
                 await pause(30);
@@ -645,7 +612,7 @@ describe('Error Tracking', () => {
             const events = collectEvents(1);
             nock('https://cronitor.link').get('/ping/api_key/frames-job').query(true).times(2).reply(200, 'ok');
 
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             await client.wrap('frames-job', () => { throw new Error('from the job'); })();
 
             const files = events[0].exception.values[0].stacktrace.frames.map((frame) => frame.abs_path);
@@ -657,7 +624,7 @@ describe('Error Tracking', () => {
             const events = collectEvents(2);
             nock('https://cronitor.link').get('/ping/api_key/string-job').query(true).times(4).reply(200, 'ok');
 
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             await client.wrap('string-job', () => Promise.reject('disk full'))();
             await client.wrap('string-job', () => Promise.reject())();
 
@@ -678,7 +645,7 @@ describe('Error Tracking', () => {
                 .post('/e')
                 .reply(200, {});
 
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             const boom = new Error('no capture');
             const wrapped = client.wrap('opt-out-job', () => {
                 throw boom;
@@ -701,7 +668,7 @@ describe('Error Tracking', () => {
                 .reply(200, {});
 
             const client = Cronitor('api_key', {
-                dsn: 'https://ing_key@cronitor.link/1',
+                ingestKey: 'ing_key',
                 captureExceptions: false,
             });
             const boom = new Error('global opt out');
@@ -714,9 +681,9 @@ describe('Error Tracking', () => {
             expect(envelopeScope.isDone()).to.be.false;
         });
 
-        it('does not capture or log a missing DSN when wrap throws without a DSN', async () => {
+        it('does not capture or log a missing ingest key when wrap throws without one', async () => {
             nock('https://cronitor.link')
-                .get('/ping/api_key/no-dsn-job')
+                .get('/ping/api_key/no-key-job')
                 .query(true)
                 .times(2)
                 .reply(200, 'ok');
@@ -727,8 +694,8 @@ describe('Error Tracking', () => {
 
             try {
                 const client = Cronitor('api_key');
-                const boom = new Error('no dsn');
-                const wrapped = client.wrap('no-dsn-job', () => { throw boom; });
+                const boom = new Error('no ingest key');
+                const wrapped = client.wrap('no-key-job', () => { throw boom; });
                 await wrapped();
                 expect(await client.flush()).to.be.true;
                 expect(messages).to.deep.equal([]);
@@ -745,7 +712,7 @@ describe('Error Tracking', () => {
                 .delay(250)
                 .reply(200, {});
 
-            const client = Cronitor('api_key', { dsn: 'https://ing_key@cronitor.link/1' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             client.captureMessage('slow envelope');
 
             const drained = await client.flush(30);
@@ -897,15 +864,12 @@ describe('Error Tracking', () => {
         });
     });
 
-    describe('DSN-only initialization', () => {
+    describe('Initialization without an API key', () => {
         let savedApiKey;
-        let savedDsn;
 
         beforeEach(() => {
             savedApiKey = process.env.CRONITOR_API_KEY;
-            savedDsn = process.env.CRONITOR_DSN;
             delete process.env.CRONITOR_API_KEY;
-            delete process.env.CRONITOR_DSN;
         });
 
         afterEach(() => {
@@ -914,14 +878,9 @@ describe('Error Tracking', () => {
             } else {
                 process.env.CRONITOR_API_KEY = savedApiKey;
             }
-            if (savedDsn === undefined) {
-                delete process.env.CRONITOR_DSN;
-            } else {
-                process.env.CRONITOR_DSN = savedDsn;
-            }
         });
 
-        async function expectDsnOnlyCapture(client) {
+        async function expectCaptureWithoutApiKey(client) {
             let capturedHeaders = null;
             let capturedBody = null;
             const scope = nock('https://cronitor.link')
@@ -932,7 +891,7 @@ describe('Error Tracking', () => {
                     return [200, {}];
                 });
 
-            const eventId = client.captureMessage('dsn only');
+            const eventId = client.captureMessage('ingest key only');
             expect(eventId).to.be.a('string').with.lengthOf(32);
             expect(await client.flush(2000)).to.be.true;
             expect(scope.isDone()).to.be.true;
@@ -946,26 +905,26 @@ describe('Error Tracking', () => {
             expect(envelopeHeader.dsn).to.eq('https://ing_abc123@cronitor.link/1');
         }
 
-        it('captures with Cronitor({ dsn }) and no API key', async () => {
-            const client = Cronitor({ dsn: 'https://ing_abc123@cronitor.link/1' });
+        it('captures with Cronitor({ ingestKey }) and no API key', async () => {
+            const client = Cronitor({ ingestKey: 'ing_abc123' });
             expect(client._api.key).to.not.be.ok;
-            await expectDsnOnlyCapture(client);
+            await expectCaptureWithoutApiKey(client);
         });
 
-        it('captures with Cronitor(undefined, { dsn }) and no API key', async () => {
-            const client = Cronitor(undefined, { dsn: 'https://ing_abc123@cronitor.link/1' });
+        it('captures with Cronitor(undefined, { ingestKey }) and no API key', async () => {
+            const client = Cronitor(undefined, { ingestKey: 'ing_abc123' });
             expect(client._api.key).to.not.be.ok;
-            await expectDsnOnlyCapture(client);
+            await expectCaptureWithoutApiKey(client);
         });
 
-        it('still uses CRONITOR_API_KEY from the environment with Cronitor({ dsn })', () => {
+        it('still uses CRONITOR_API_KEY from the environment with Cronitor({ ingestKey })', () => {
             process.env.CRONITOR_API_KEY = 'env_api_key';
-            const client = Cronitor({ dsn: 'https://ing_abc123@cronitor.link/1' });
+            const client = Cronitor({ ingestKey: 'ing_abc123' });
             expect(client._api.key).to.eq('env_api_key');
         });
 
         it('still errors on a monitor API call without an API key', async () => {
-            const client = Cronitor({ dsn: 'https://ing_abc123@cronitor.link/1' });
+            const client = Cronitor({ ingestKey: 'ing_abc123' });
             const scope = nock('https://cronitor.io')
                 .put('/api/monitors')
                 .reply(401, { error: 'Unauthorized' });
