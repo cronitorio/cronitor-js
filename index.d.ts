@@ -99,7 +99,6 @@ declare namespace Cronitor {
         env?: string;
         timeout?: number;
         config?: string;
-        region?: string;
         ingestKey?: string;
         ingestUrl?: string;
         release?: string;

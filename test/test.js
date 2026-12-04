@@ -203,13 +203,35 @@ describe('Monitor', () => {
         done();
     });
 
-    it('should use eu subdomain when region is set to eu', function(done) {
-        const euCronitor = require('../lib/cronitor')('apiKey123', { region: 'eu' });
-        const monitor = new euCronitor.Monitor('a-key');
-        const stub = sinon.stub(monitor._api.axios, 'get');
-        monitor.ok();
-        expect(stub).to.be.calledWith('https://eu.cronitor.link/ping/apiKey123/a-key');
-        done();
+    it('should send pings and envelopes to the ingestUrl host', function() {
+        const previousApi = Monitor._api;
+        try {
+            const euCronitor = require('../lib/cronitor')('apiKey123', { ingestKey: 'ing_key', ingestUrl: 'eu.cronitor.link/proxy/' });
+            expect(euCronitor._api.pingUrl('a-key')).to.eq('https://eu.cronitor.link/proxy/ping/apiKey123/a-key');
+            expect(euCronitor._transport._credentials().url).to.eq('https://eu.cronitor.link/proxy/e');
+        } finally {
+            Monitor._api = previousApi;
+        }
+    });
+
+    it('should ignore the removed region setting and say once what replaces it', function() {
+        const previousApi = Monitor._api;
+        const lines = [];
+        const originalWarn = console.warn;
+        console.warn = (...args) => { lines.push(args.join(' ')); };
+        process.env.CRONITOR_REGION = 'eu';
+        try {
+            const withOption = require('../lib/cronitor')('apiKey123', { region: 'eu' });
+            const withEnv = require('../lib/cronitor')('apiKey123');
+            expect(withOption._api.pingUrl('a-key')).to.eq('https://cronitor.link/ping/apiKey123/a-key');
+            expect(withEnv._api.pingUrl('a-key')).to.eq('https://cronitor.link/ping/apiKey123/a-key');
+        } finally {
+            delete process.env.CRONITOR_REGION;
+            console.warn = originalWarn;
+            Monitor._api = previousApi;
+        }
+        expect(lines).to.have.lengthOf(1);
+        expect(lines[0]).to.include('region').and.include('ingestUrl').and.include('https://eu.cronitor.link');
     });
 
     it('should load monitor data', async function() {

@@ -11,8 +11,8 @@ const cronitorWithConfig = cronitorCjs('api_key_123', {
     apiVersion: '2020-10-01',
     environment: 'staging',
     timeout: 5000,
-    region: 'eu',
     ingestKey: 'ing_abc123',
+    ingestUrl: 'https://eu.cronitor.link',
     release: '2.7.0',
     captureExceptions: true,
 });

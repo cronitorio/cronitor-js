@@ -133,7 +133,7 @@ monitor.ping({
 
 Cronitor captures exceptions and messages natively and sends them in the background without blocking or throwing into your application code.
 
-Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` is optional and defaults to `https://cronitor.link`. Envelopes are posted to `/e`. An API key is not required for capture.
+Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` (or `CRONITOR_INGEST_URL`) is the host that receives both telemetry pings and error events. It is optional and defaults to `https://cronitor.link`; set it to `https://eu.cronitor.link` to use the EU host. Error events are posted to `/e` on that host. An API key is not required for capture.
 
 ```javascript
 const cronitor = require('cronitor')({
@@ -379,9 +379,9 @@ monitor.delete() // destroy the monitor
 
 ## Package Configuration
 
-The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `apiVersion`, an `environment`, a request `timeout`, a cronitor `region`, an Error App `ingestKey`, a `release`, and `captureExceptions` (default `true`).
+The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `apiVersion`, an `environment`, a request `timeout`, an `ingestUrl` (the host for pings and error events), an Error App `ingestKey`, a `release`, and `captureExceptions` (default `true`).
 
-These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_REGION`, `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, and `CRONITOR_RELEASE`. An option passed in code takes precedence over its environment variable.
+These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, and `CRONITOR_RELEASE`. An option passed in code takes precedence over its environment variable.
 
 ```javascript
 const cronitor = require('cronitor')(
@@ -390,7 +390,7 @@ const cronitor = require('cronitor')(
         apiVersion: '2020-10-01',
         environment: 'staging',
         timeout: 5000,
-        region: 'eu',
+        ingestUrl: 'https://eu.cronitor.link', // EU host for pings and error events; the default is https://cronitor.link
         ingestKey: '<ingest_key>',
         release: '2.7.0',
         captureExceptions: true,
