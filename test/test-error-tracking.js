@@ -461,7 +461,7 @@ describe('Error Tracking', () => {
     });
 
     describe('wrap() auto-capture', () => {
-        it('pings fail, captures unhandled exception, and resolves with undefined on sync throw', async () => {
+        it('pings fail, captures unhandled exception, and resolves with undefined with rethrow: false', async () => {
             let envelopeBody = null;
             const pingStates = [];
 
@@ -486,7 +486,7 @@ describe('Error Tracking', () => {
             const boom = new Error('sync failure');
             const wrapped = client.wrap('sync-job', () => {
                 throw boom;
-            });
+            }, { rethrow: false });
 
             expect(await wrapped()).to.equal(undefined);
             await client.flush();
@@ -503,7 +503,7 @@ describe('Error Tracking', () => {
             });
         });
 
-        it('rejects with the original error on async rejection with rethrow: true', async () => {
+        it('rejects with the original error by default', async () => {
             let envelopeBody = null;
             nock('https://cronitor.link')
                 .get('/ping/api_key/async-job')
@@ -522,7 +522,7 @@ describe('Error Tracking', () => {
             const boom = new Error('async failure');
             const wrapped = client.wrap('async-job', async () => {
                 throw boom;
-            }, { rethrow: true });
+            });
 
             let caught = null;
             try {
@@ -536,6 +536,17 @@ describe('Error Tracking', () => {
             expect(envelopeScope.isDone()).to.be.true;
             const { event } = decodeGzippedEnvelope(envelopeBody);
             expect(event.exception.values[0].value).to.eq('async failure');
+        });
+
+        it('does not let a failure escape from a job scheduled through wraps()', async () => {
+            nock('https://cronitor.link').get('/ping/api_key/scheduled-job').query(true).times(2).reply(200, 'ok');
+
+            const client = Cronitor('api_key');
+            let scheduled = null;
+            client.wraps({ schedule: (schedule, job) => { scheduled = job; } });
+            client.schedule('scheduled-job', '* * * * *', () => { throw new Error('job failed'); });
+
+            expect(await scheduled()).to.equal(undefined);
         });
 
         it('waits for the captured event to be sent before the wrapper settles', async () => {
@@ -555,7 +566,7 @@ describe('Error Tracking', () => {
                 throw new Error('last thing this process does');
             });
 
-            await wrapped();
+            await wrapped().catch(() => undefined);
             expect(envelopeScope.isDone()).to.be.true;
         });
 
@@ -572,10 +583,10 @@ describe('Error Tracking', () => {
 
             const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             const boom = new Error('fails in the inner job');
-            const inner = client.wrap('inner-job', () => { throw boom; }, { rethrow: true });
+            const inner = client.wrap('inner-job', () => { throw boom; });
             const outer = client.wrap('outer-job', () => inner());
 
-            await outer();
+            await outer().catch(() => undefined);
             expect(events.map((event) => event.tags['cronitor.monitor'])).to.deep.equal(['inner-job']);
 
             client.captureException(boom);
@@ -632,7 +643,7 @@ describe('Error Tracking', () => {
             nock('https://cronitor.link').get('/ping/api_key/frames-job').query(true).times(2).reply(200, 'ok');
 
             const client = Cronitor('api_key', { ingestKey: 'ing_key' });
-            await client.wrap('frames-job', () => { throw new Error('from the job'); })();
+            await client.wrap('frames-job', () => { throw new Error('from the job'); }, { rethrow: false })();
 
             const files = events[0].exception.values[0].stacktrace.frames.map((frame) => frame.abs_path);
             expect(files).to.include(__filename);
@@ -644,8 +655,8 @@ describe('Error Tracking', () => {
             nock('https://cronitor.link').get('/ping/api_key/string-job').query(true).times(4).reply(200, 'ok');
 
             const client = Cronitor('api_key', { ingestKey: 'ing_key' });
-            await client.wrap('string-job', () => Promise.reject('disk full'))();
-            await client.wrap('string-job', () => Promise.reject())();
+            await client.wrap('string-job', () => Promise.reject('disk full'), { rethrow: false })();
+            await client.wrap('string-job', () => Promise.reject(), { rethrow: false })();
 
             expect(events.map((event) => event.exception.values)).to.deep.equal([
                 [{ type: 'Error', value: 'disk full', mechanism: { type: 'cronitor.wrap', handled: false, synthetic: true } }],
@@ -668,7 +679,7 @@ describe('Error Tracking', () => {
             const boom = new Error('no capture');
             const wrapped = client.wrap('opt-out-job', () => {
                 throw boom;
-            }, { captureExceptions: false });
+            }, { captureExceptions: false, rethrow: false });
 
             await wrapped();
             expect(await client.flush()).to.be.true;
@@ -693,7 +704,7 @@ describe('Error Tracking', () => {
             const boom = new Error('global opt out');
             const wrapped = client.wrap('global-opt-out', () => {
                 throw boom;
-            });
+            }, { rethrow: false });
 
             await wrapped();
             expect(await client.flush()).to.be.true;
@@ -714,7 +725,7 @@ describe('Error Tracking', () => {
             try {
                 const client = Cronitor('api_key');
                 const boom = new Error('no ingest key');
-                const wrapped = client.wrap('no-key-job', () => { throw boom; });
+                const wrapped = client.wrap('no-key-job', () => { throw boom; }, { rethrow: false });
                 await wrapped();
                 expect(await client.flush()).to.be.true;
                 expect(messages).to.deep.equal([]);

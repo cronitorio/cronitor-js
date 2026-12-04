@@ -40,9 +40,11 @@ cron.schedule('SendWelcomeEmail', '*/5 * * * *', () => {
 });
 ```
 
+A job scheduled this way that throws or rejects is reported to Cronitor (a `fail` ping, and an error event when `ingestKey` is configured) and the error stops there: it is not passed on to the cron library, so one failing run does not end the process.
+
 ### Monitor Any Function
 
-Cronitor can wrap any function with telemetry pings. If the wrapped function throws or rejects, Cronitor sends a `fail` ping and captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`). The promise returned by the wrapper then resolves with `undefined`. Pass `{ rethrow: true }` to have it reject with the original error.
+Cronitor can wrap any function with telemetry pings. If the wrapped function throws or rejects, Cronitor sends a `fail` ping and captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`). The promise returned by the wrapper then rejects with the original error. Pass `{ rethrow: false }` to have it resolve with `undefined`.
 
 ```javascript
 const cronitor = require('cronitor')('cronitor_api_key', {
@@ -54,6 +56,7 @@ let asyncWorker = cronitor.wrap('background-worker', async () => {
 });
 
 // cronitor will track the start and end time and state (promise resolved or rejected).
+// If the function fails, this rejects with its error after the fail ping is sent.
 await asyncWorker();
 ```
 
@@ -190,10 +193,10 @@ Call `await cronitor.flush(2000)` to wait for in-flight envelopes to settle (for
 
 ### Exceptions inside `cronitor.wrap`
 
-When a function wrapped with `cronitor.wrap` throws or rejects, Cronitor sends a best-effort `fail` ping and captures an unhandled exception event bound to the same monitor key and run series. The wrapper waits up to 2 seconds for the event to be sent, so it is not lost when the process exits right after the job. Its promise then resolves with `undefined`, so a failing job does not become an unhandled rejection. To get the original error back, pass `rethrow: true`:
+When a function wrapped with `cronitor.wrap` throws or rejects, Cronitor sends a best-effort `fail` ping and captures an unhandled exception event bound to the same monitor key and run series. The wrapper waits up to 2 seconds for the event to be sent, so it is not lost when the process exits right after the job. Its promise then rejects with the original error:
 
 ```javascript
-const job = cronitor.wrap('import-orders', importOrders, { rethrow: true });
+const job = cronitor.wrap('import-orders', importOrders);
 
 try {
     await job();
@@ -201,6 +204,14 @@ try {
     // the error thrown by importOrders
 }
 ```
+
+A wrapped function that is called without `await` or `.catch()`, for example from `setInterval`, turns a failure into an unhandled rejection, which ends a Node.js process by default. Pass `rethrow: false` to have the wrapper resolve with `undefined` when the function fails:
+
+```javascript
+setInterval(cronitor.wrap('poll-queue', pollQueue, { rethrow: false }), 60000);
+```
+
+Jobs scheduled through `cronitor.wraps(...)` always use `rethrow: false`.
 
 `captureException` and `captureMessage` calls made while the wrapped function runs, including after an `await`, are bound to the same monitor and run series. Explicit `monitor` and `series` options win, and a capture for a different monitor does not get the run's series.
 

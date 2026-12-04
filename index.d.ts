@@ -43,9 +43,14 @@ declare namespace Cronitor {
 
         /**
          * Wrap a function with Cronitor telemetry (run/complete/fail pings) and optional error capture.
-         * When the function throws or rejects, the returned promise resolves with undefined,
-         * or rejects with the original error when `rethrow` is true.
+         * When the function throws or rejects, the returned promise rejects with the original error,
+         * or resolves with undefined when `rethrow` is false.
          */
+        wrap<T extends (...args: any[]) => any>(
+            key: string,
+            callback: T,
+            options: WrapOptions & { rethrow: false }
+        ): (...args: Parameters<T>) => Promise<Awaited<ReturnType<T>> | undefined>;
         wrap<T extends (...args: any[]) => any>(
             key: string,
             callback: T,

@@ -132,11 +132,17 @@ const wrappedSync = cronitor.wrap('my-sync-job', (n: number) => n * 2, {
     captureExceptions: false,
     rethrow: true,
 });
+const wrappedNoRethrow = cronitor.wrap('my-quiet-job', (n: number) => n * 2, { rethrow: false });
 (async () => {
     const result: string = await wrappedFunction();
     const doubled: number = await wrappedSync(21);
+    const maybeDoubled: number | undefined = await wrappedNoRethrow(21);
+    // @ts-expect-error a wrapper with rethrow: false resolves with undefined when the function fails
+    const alwaysDoubled: number = await wrappedNoRethrow(21);
     void result;
     void doubled;
+    void maybeDoubled;
+    void alwaysDoubled;
 })();
 
 // Test: Error tracking capture & flush
