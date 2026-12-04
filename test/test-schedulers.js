@@ -57,3 +57,74 @@ describe('Monitor key from the job', () => {
         await received;
     });
 });
+
+describe('wraps() drop-in schedulers', () => {
+    afterEach(() => nock.cleanAll());
+
+    it('node-cron: schedule(expression, fn, options) keeps the library signature', async () => {
+        const received = pings('sendInvoices', 2);
+        const calls = [];
+        const lib = {
+            schedule: (expression, job, options) => { calls.push({ expression, job, options }); return 'task'; },
+            validate: () => true,
+        };
+        const client = Cronitor('api_key');
+
+        const cron = client.wraps(lib);
+        const options = { timezone: 'UTC' };
+        const task = cron.schedule('*/5 * * * *', function sendInvoices() {}, options);
+
+        expect(task).to.eq('task');
+        expect(cron.validate()).to.be.true;
+        expect(calls[0].expression).to.eq('*/5 * * * *');
+        expect(calls[0].options).to.equal(options);
+        await calls[0].job();
+        expect(await received).to.deep.equal(['run', 'complete']);
+    });
+
+    it('node-cron: options.name is the monitor key, and a failed job does not reject', async () => {
+        const received = pings('send-invoices', 2);
+        let scheduled = null;
+        const client = Cronitor('api_key');
+
+        const cron = client.wraps({ schedule: (expression, job) => { scheduled = job; } });
+        cron.schedule('* * * * *', () => { throw new Error('job failed'); }, { name: 'send-invoices' });
+
+        expect(await scheduled()).to.equal(undefined);
+        expect(await received).to.deep.equal(['run', 'fail']);
+    });
+
+    it('a job with no name and no named function is refused when it is scheduled', () => {
+        const client = Cronitor('api_key');
+        const cron = client.wraps({ schedule: () => {} });
+
+        expect(() => cron.schedule('* * * * *', () => {})).to.throw(Cronitor.ConfigError, /named function/);
+    });
+
+    it('cron: new CronJob(cronTime, onTick) is monitored under the function name', async () => {
+        const received = pings('sendReport', 2);
+        const client = Cronitor('api_key');
+        const lib = require('cron');
+
+        const { CronJob, CronTime } = client.wraps(lib);
+        let context = null;
+        const job = new CronJob('0 0 1 1 *', function sendReport() { context = this; });
+        job.fireOnTick();
+
+        expect(await received).to.deep.equal(['run', 'complete']);
+        expect(job).to.be.an.instanceof(lib.CronJob);
+        expect(context).to.equal(job);
+        expect(CronTime).to.equal(lib.CronTime);
+    });
+
+    it('cron: CronJob.from({ name }) is monitored under the name', async () => {
+        const received = pings('send-report', 2);
+        const client = Cronitor('api_key');
+
+        const { CronJob } = client.wraps(require('cron'));
+        const job = CronJob.from({ cronTime: '0 0 1 1 *', onTick: () => {}, name: 'send-report' });
+        job.fireOnTick();
+
+        expect(await received).to.deep.equal(['run', 'complete']);
+    });
+});
