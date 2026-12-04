@@ -56,11 +56,26 @@ declare namespace Cronitor {
             callback: T,
             options?: WrapOptions
         ): (...args: Parameters<T>) => Promise<Awaited<ReturnType<T>>>;
+        /**
+         * Without a key, the monitor key is `options.name`, or else the name of the function.
+         * A function with neither throws a ConfigError.
+         */
+        wrap<T extends (...args: any[]) => any>(
+            callback: T,
+            options: NamedWrapOptions & { rethrow: false }
+        ): (...args: Parameters<T>) => Promise<Awaited<ReturnType<T>> | undefined>;
+        wrap<T extends (...args: any[]) => any>(
+            callback: T,
+            options?: NamedWrapOptions
+        ): (...args: Parameters<T>) => Promise<Awaited<ReturnType<T>>>;
 
         /**
-         * Wrap a cron library (node-cron or cron) to add Cronitor monitoring
+         * Add Cronitor monitoring to a scheduler: node-cron, cron, or the Bun global.
+         * Returns the library with monitored `schedule` (node-cron), `CronJob` (cron) or `cron` (Bun),
+         * which keep the library's own signature. The monitor key of a job is its `name` option,
+         * or else the name of its function. With Bun, `Bun.cron` itself is also replaced.
          */
-        wraps(lib: any): void;
+        wraps<T>(lib: T): T;
 
         /**
          * Schedule a job with node-cron wrapper
@@ -119,6 +134,11 @@ declare namespace Cronitor {
     interface WrapOptions {
         captureExceptions?: boolean;
         rethrow?: boolean;
+    }
+
+    interface NamedWrapOptions extends WrapOptions {
+        /** The monitor key. Defaults to the name of the function. */
+        name?: string;
     }
 
     type CaptureLevel = 'fatal' | 'critical' | 'error' | 'warning' | 'warn' | 'info' | 'debug';
