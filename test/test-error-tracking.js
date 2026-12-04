@@ -175,6 +175,27 @@ describe('Error Tracking', () => {
             expect(droppedId).to.be.null;
         });
 
+        it('keeps at most 64 envelope requests in flight and counts the rest as dropped', async () => {
+            const events = collectEvents(70);
+            const originalWarn = console.warn;
+            console.warn = () => undefined;
+            let queued = 0;
+            let client;
+            try {
+                client = Cronitor('api_key', { ingestKey: 'ing_key' });
+                for (let i = 0; i < 70; i++) {
+                    if (client.captureMessage(`burst ${i}`)) queued += 1;
+                }
+                await client.flush();
+            } finally {
+                console.warn = originalWarn;
+            }
+
+            expect(queued).to.eq(64);
+            expect(events).to.have.lengthOf(64);
+            expect(client._transport.dropped).to.eq(6);
+        });
+
         it('times out an envelope after ingestTimeout', async () => {
             nock('https://cronitor.link').post('/e').delay(300).reply(200, {});
 
