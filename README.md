@@ -379,9 +379,9 @@ monitor.delete() // destroy the monitor
 
 ## Package Configuration
 
-The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `apiVersion`, an `environment`, a request `timeout`, an `ingestUrl` (the host for pings and error events), an Error App `ingestKey`, a `release`, and `captureExceptions` (default `true`).
+The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `apiVersion`, an `environment`, a `timeout` for calls to the Cronitor REST API (milliseconds, default 10000), an `ingestTimeout` for pings and error events (milliseconds, default 5000), an `ingestUrl` (the host for pings and error events), an Error App `ingestKey`, a `release`, and `captureExceptions` (default `true`).
 
-These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, and `CRONITOR_RELEASE`. An option passed in code takes precedence over its environment variable.
+These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_INGEST_TIMEOUT`, `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, and `CRONITOR_RELEASE`. An option passed in code takes precedence over its environment variable.
 
 ```javascript
 const cronitor = require('cronitor')(
@@ -389,7 +389,8 @@ const cronitor = require('cronitor')(
     {
         apiVersion: '2020-10-01',
         environment: 'staging',
-        timeout: 5000,
+        timeout: 10000,      // REST API calls
+        ingestTimeout: 5000, // pings and error events
         ingestUrl: 'https://eu.cronitor.link', // EU host for pings and error events; the default is https://cronitor.link
         ingestKey: '<ingest_key>',
         release: '2.7.0',

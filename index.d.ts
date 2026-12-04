@@ -101,6 +101,7 @@ declare namespace Cronitor {
         config?: string;
         ingestKey?: string;
         ingestUrl?: string;
+        ingestTimeout?: number;
         release?: string;
         captureExceptions?: boolean;
     }
@@ -131,6 +132,7 @@ declare namespace Cronitor {
         key: string;
         version: string | null;
         env: string | null;
+        ingestTimeout: number;
         pingUrl: (key: string) => string;
         monitorUrl: (key?: string) => string;
         captureException: (error: unknown, options?: CaptureOptions) => string | null;

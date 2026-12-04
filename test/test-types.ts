@@ -13,6 +13,7 @@ const cronitorWithConfig = cronitorCjs('api_key_123', {
     timeout: 5000,
     ingestKey: 'ing_abc123',
     ingestUrl: 'https://eu.cronitor.link',
+    ingestTimeout: 3000,
     release: '2.7.0',
     captureExceptions: true,
 });

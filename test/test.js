@@ -163,7 +163,7 @@ describe('Telemetry API', () => {
 
                 expect(pingStub).to.be.calledWith(
                     monitor._api.pingUrl(monitor.key),
-                    { params, paramsSerializer: sinon.match.any });
+                    { timeout: 5000, params, paramsSerializer: sinon.match.any });
                 done();
             });
         });
@@ -210,6 +210,28 @@ describe('Monitor', () => {
             expect(euCronitor._api.pingUrl('a-key')).to.eq('https://eu.cronitor.link/proxy/ping/apiKey123/a-key');
             expect(euCronitor._transport._credentials().url).to.eq('https://eu.cronitor.link/proxy/e');
         } finally {
+            Monitor._api = previousApi;
+        }
+    });
+
+    it('should time out pings with ingestTimeout, not timeout', async function() {
+        const previousApi = Monitor._api;
+        process.env.CRONITOR_INGEST_TIMEOUT = '1500';
+        try {
+            const Cronitor = require('../lib/cronitor');
+            expect(Cronitor('apiKey123', { timeout: 30000 })._api.ingestTimeout).to.eq(1500);
+            delete process.env.CRONITOR_INGEST_TIMEOUT;
+            expect(Cronitor('apiKey123', { timeout: 30000 })._api.ingestTimeout).to.eq(5000);
+            expect(Cronitor('apiKey123', { ingestTimeout: 'soon' })._api.ingestTimeout).to.eq(5000);
+            expect(Cronitor('apiKey123', { ingestTimeout: -1 })._api.ingestTimeout).to.eq(5000);
+
+            const client = Cronitor('apiKey123', { timeout: 30000, ingestTimeout: 1234 });
+            const monitor = new client.Monitor('a-key');
+            const stub = sinon.stub(monitor._api.axios, 'get').resolves({});
+            await monitor.ping();
+            expect(stub.firstCall.args[1].timeout).to.eq(1234);
+        } finally {
+            delete process.env.CRONITOR_INGEST_TIMEOUT;
             Monitor._api = previousApi;
         }
     });
