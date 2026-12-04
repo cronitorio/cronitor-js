@@ -6,6 +6,7 @@ const Monitor = require('../lib/monitor'),
     fs = require('fs').promises,
     yaml = require('js-yaml'),
     nock = require('nock'),
+    util = require('util'),
     expect = chai.expect;
 
 
@@ -234,6 +235,31 @@ describe('Monitor', () => {
             delete process.env.CRONITOR_INGEST_TIMEOUT;
             Monitor._api = previousApi;
         }
+    });
+
+    it('should not print the API key when a ping fails', async function() {
+        const previousApi = Monitor._api;
+        const lines = [];
+        const originalError = console.error;
+        console.error = (...args) => { lines.push(util.format(...args)); };
+        try {
+            const client = require('../lib/cronitor')('secretApiKey');
+            nock('https://cronitor.link').get('/ping/secretApiKey/a-key').query(true).reply(500, '');
+            const sent = await new client.Monitor('a-key').ping();
+            nock('https://cronitor.link').get('/ping/secretApiKey/a-key').query(true)
+                .replyWithError('connect failed for https://cronitor.link/ping/secretApiKey/a-key');
+            await new client.Monitor('a-key').ping();
+            expect(sent).to.eq(false);
+        } finally {
+            console.error = originalError;
+            Monitor._api = previousApi;
+            nock.cleanAll();
+        }
+
+        expect(lines).to.deep.equal([
+            'Cronitor ping for monitor a-key failed: ERR_BAD_RESPONSE Request failed with status code 500',
+            'Cronitor ping for monitor a-key failed: connect failed for https://cronitor.link/ping/<api key>/a-key',
+        ]);
     });
 
     it('should ignore the removed region setting and say once what replaces it', function() {
