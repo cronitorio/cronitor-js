@@ -259,6 +259,8 @@ const events = await group.events({ env: 'production', limit: 25 });
 const event = await group.event(events.data[0].event_id);
 ```
 
+`ErrorApp.list` and `ErrorGroup.list` return one page by default. Pass `autoPaginate: true` to fetch every page. `pageSize` defaults to 50 and a value above 200, the largest page the API returns, is sent as 200.
+
 ## Configuring Monitors
 
 ### Yaml Configuration File

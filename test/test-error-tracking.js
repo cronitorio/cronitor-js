@@ -955,6 +955,23 @@ describe('Error Tracking', () => {
             expect(() => new client.ErrorGroup('')).to.throw(Cronitor.ConfigError);
         });
 
+        it('returns every row when autoPaginate is set and pageSize is above the API maximum of 200', async () => {
+            const client = Cronitor('api_key_rest');
+            const rows = Array.from({ length: 203 }, (_, i) => ({ key: `row-${i}` }));
+            const servePages = (field) => (uri) => {
+                const page = Number(new URL(uri, 'https://cronitor.io').searchParams.get('page'));
+                return [200, { [field]: rows.slice((page - 1) * 200, page * 200) }];
+            };
+            nock('https://cronitor.io').get('/api/error-apps').query(true).times(2).reply(servePages('error_apps'));
+            nock('https://cronitor.io').get('/api/errors').query(true).times(2).reply(servePages('errors'));
+
+            const apps = await client.ErrorApp.list({ autoPaginate: true, pageSize: 500 });
+            const groups = await client.ErrorGroup.list({ autoPaginate: true, pageSize: 500 });
+
+            expect(apps).to.have.lengthOf(203);
+            expect(groups).to.have.lengthOf(203);
+        });
+
         it('does not loop infinitely when autoPaginate is set and pageSize is 0', async () => {
             const client = Cronitor('api_key_rest');
             const listScope = nock('https://cronitor.io')
