@@ -1,5 +1,8 @@
 const chai = require('chai');
+const fs = require('fs');
+const { createRequire } = require('module');
 const nock = require('nock');
+const path = require('path');
 const Cronitor = require('../lib/cronitor');
 
 const { expect } = chai;
@@ -158,5 +161,15 @@ describe('wraps() drop-in schedulers', () => {
         bun.cron('./worker.ts', '30 2 * * 1', 'weekly-report');
 
         expect(calls[0]).to.deep.equal(['./worker.ts', '30 2 * * 1', 'weekly-report']);
+    });
+});
+
+describe('Bundled runtimes', () => {
+    it('loads the capture module where __dirname is not defined', () => {
+        const file = path.join(__dirname, '..', 'lib', 'capture.js');
+        const load = new Function('require', 'module', 'exports', fs.readFileSync(file, 'utf8'));
+        const mod = { exports: {} };
+
+        expect(() => load(createRequire(file), mod, mod.exports)).to.not.throw();
     });
 });
