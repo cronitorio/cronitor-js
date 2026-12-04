@@ -411,6 +411,15 @@ const cronitor = require('cronitor')(
     });
 ```
 
+## Upgrading to 3.0
+
+Version 3.0 adds error tracking and has four breaking changes for code written against 2.x.
+
+- **`cronitor.wrap` re-throws.** When the wrapped function throws or rejects, the promise returned by the wrapper rejects with that error after the `fail` ping is sent. In 2.x it resolved with `undefined`. Handle the rejection where you call the wrapped function, or pass `{ rethrow: false }` to keep the 2.x outcome: `cronitor.wrap('key', fn, { rethrow: false })`. A wrapped function that is called without `await` or `.catch()`, for example one passed to `setInterval`, needs one of the two: an unhandled rejection ends a Node.js process. Jobs scheduled with `cronitor.schedule` or `cronitor.job` after `cronitor.wraps(...)` are not affected; their errors are reported and not passed on.
+- **`region` and `CRONITOR_REGION` are removed.** They are ignored and one warning is logged. To use the EU host, set `ingestUrl: 'https://eu.cronitor.link'` or `CRONITOR_INGEST_URL=https://eu.cronitor.link`. Without it, pings go to the default host, `https://cronitor.link`. `ingestUrl` is the host for both pings and error events.
+- **Pings use `ingestTimeout`, not `timeout`.** `ingestTimeout` (`CRONITOR_INGEST_TIMEOUT`, milliseconds, default 5000) applies to pings and error events. `timeout` (`CRONITOR_TIMEOUT`, milliseconds, default 10000) applies only to calls to the Cronitor REST API. If you set `timeout` to control how long a ping may take, set `ingestTimeout` to that value. With neither set, a ping times out after 5 seconds; in 2.x it was 10.
+- **`cronitor.wrap` passes every argument.** The wrapper calls your function with all of the arguments it receives. In 2.x it passed only the first.
+
 
 ## Contributing
 
