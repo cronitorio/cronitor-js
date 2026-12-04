@@ -127,4 +127,36 @@ describe('wraps() drop-in schedulers', () => {
 
         expect(await received).to.deep.equal(['run', 'complete']);
     });
+
+    it('Bun: wraps(Bun) monitors jobs passed to Bun.cron', async () => {
+        const received = pings('sendDigest', 2);
+        const calls = [];
+        const nativeCron = function (...args) { calls.push(args); return 'job'; };
+        nativeCron.parse = () => 'next run';
+        const bun = { cron: nativeCron };
+        const client = Cronitor('api_key');
+
+        const wrapped = client.wraps(bun);
+        client.wraps(bun);
+
+        expect(bun.cron).to.not.equal(nativeCron);
+        expect(wrapped.cron).to.equal(bun.cron);
+        expect(bun.cron.parse()).to.eq('next run');
+
+        expect(bun.cron('* * * * *', function sendDigest() {})).to.eq('job');
+        expect(calls[0][0]).to.eq('* * * * *');
+        await calls[0][1]();
+        expect(await received).to.deep.equal(['run', 'complete']);
+    });
+
+    it('Bun: a job registered with the operating system is passed through unchanged', () => {
+        const calls = [];
+        const bun = { cron: (...args) => { calls.push(args); } };
+        const client = Cronitor('api_key');
+
+        client.wraps(bun);
+        bun.cron('./worker.ts', '30 2 * * 1', 'weekly-report');
+
+        expect(calls[0]).to.deep.equal(['./worker.ts', '30 2 * * 1', 'weekly-report']);
+    });
 });
