@@ -25,22 +25,87 @@ yarn add cronitor
 ## Monitoring Background Jobs
 
 ### Integrate with Cron Libraries
-If you are using a library like [node-cron](https://github.com/node-cron/node-cron) or [cron](https://github.com/kelektiv/node-cron), this package provides a lightweight wrapper to enable easy monitoring integration.
+If you use [node-cron](https://github.com/node-cron/node-cron), [cron](https://github.com/kelektiv/node-cron) or [Bun's built-in cron](https://bun.com/docs/runtime/cron), `cronitor.wraps(lib)` returns the library with monitoring added. You schedule jobs with the library's own calls.
+
+**node-cron**
 
 ```javascript
-const cron = require('cronitor')('cronitor_api_key');
-const nodeCron = require('node-cron');
+const cronitor = require('cronitor')('cronitor_api_key');
+const cron = cronitor.wraps(require('node-cron'));
 
-cron.wraps(nodeCron);
-
-// the first parameter is now the key that Cronitor will use
-// to send telemetry events when the jobs runs, completes or fails
-cron.schedule('SendWelcomeEmail', '*/5 * * * *', () => {
+// The monitor key is the name of the function: sendWelcomeEmail
+cron.schedule('*/5 * * * *', function sendWelcomeEmail() {
     console.log('Sending welcome email to new sign ups every five minutes.');
 });
+
+// Or set the key with the name option
+cron.schedule('0 2 * * *', () => runBackup(), { name: 'nightly-backup' });
 ```
 
-A job scheduled this way that throws or rejects is reported to Cronitor (a `fail` ping, and an error event when `ingestKey` is configured) and the error stops there: it is not passed on to the cron library, so one failing run does not end the process.
+**cron**
+
+```javascript
+const cronitor = require('cronitor')('cronitor_api_key');
+const { CronJob } = cronitor.wraps(require('cron'));
+
+const job = new CronJob('*/5 * * * *', function sendWelcomeEmail() { /* ... */ });
+job.start();
+
+CronJob.from({ cronTime: '0 2 * * *', onTick: () => runBackup(), name: 'nightly-backup', start: true });
+```
+
+**Bun**
+
+```javascript
+const cronitor = require('cronitor')('cronitor_api_key');
+cronitor.wraps(Bun);
+
+Bun.cron('*/5 * * * *', function sendWelcomeEmail() { /* ... */ });
+Bun.cron('0 2 * * *', () => runBackup(), { name: 'nightly-backup' });
+```
+
+`cronitor.wraps(Bun)` replaces `Bun.cron` for the whole process, so call it once, before you schedule jobs.
+
+**How the monitor key is chosen.** The key is the job's `name` option, or else the name of its function. A job with neither is refused with a `ConfigError` when it is scheduled, so a job is never left without a monitor. If your build minifies function names, set `name`: a minifier renames `sendWelcomeEmail` to a short name such as `a`, and the monitor key changes with it.
+
+**When a job fails.** A job scheduled this way that throws or rejects is reported to Cronitor (a `fail` ping, and an error event when `ingestKey` is configured) and the error stops there: it is not passed on to the scheduler, so one failing run does not end the process.
+
+The older form still works: after `cronitor.wraps(lib)`, `cronitor.schedule('SendWelcomeEmail', '*/5 * * * *', fn)` takes the monitor key as its first argument.
+
+### Cloudflare Workers and Bun scheduled handlers
+
+A [Cloudflare Workers Cron Trigger](https://developers.cloudflare.com/workers/configuration/cron-triggers/) and a job that Bun registers with the operating system (`Bun.cron('./worker.ts', '30 2 * * 1', 'weekly-report')`) both call the `scheduled` handler of a module's default export. Wrap that handler:
+
+```javascript
+import Cronitor from 'cronitor';
+
+const cronitor = Cronitor(); // reads CRONITOR_API_KEY and CRONITOR_INGEST_KEY
+
+export default {
+    // The monitor key is the name of the function: nightlySync
+    scheduled: cronitor.wrap(async function nightlySync(controller, env, ctx) {
+        await syncOrders(env);
+    }),
+};
+```
+
+The wrapper sends the `run` ping, calls your handler, and sends `complete` or `fail` before it settles, so the runtime does not stop the Worker before the pings are sent. A failure is re-thrown after it is reported, so Cloudflare (or Bun) also sees the run as failed.
+
+On Cloudflare Workers:
+
+- Add the `nodejs_compat` compatibility flag. With a compatibility date of `2025-04-01` or later, your Worker's variables and secrets are in `process.env`, which is where `Cronitor()` reads `CRONITOR_API_KEY`, `CRONITOR_INGEST_KEY` and `CRONITOR_INGEST_URL`. With an older date, also add the `nodejs_compat_populate_process_env` flag.
+- With several Cron Triggers on one Worker, wrap one function per trigger and pick by `controller.cron`:
+
+```javascript
+const jobs = {
+    '0 * * * *': cronitor.wrap(async function hourlyReport(controller, env) { /* ... */ }),
+    '0 2 * * *': cronitor.wrap(async function nightlySync(controller, env) { /* ... */ }),
+};
+
+export default {
+    scheduled: (controller, env, ctx) => jobs[controller.cron](controller, env, ctx),
+};
+```
 
 ### Monitor Any Function
 
@@ -52,6 +117,12 @@ const cronitor = require('cronitor')('cronitor_api_key', {
 });
 
 let asyncWorker = cronitor.wrap('background-worker', async () => {
+    // do some async work
+});
+
+// With a named function the key can be left out: the monitor key is importOrders.
+// cronitor.wrap(fn, { name: 'import-orders' }) sets it explicitly.
+let importer = cronitor.wrap(async function importOrders() {
     // do some async work
 });
 

@@ -235,6 +235,23 @@ if (cronitor.schedule) {
     });
 }
 
+// Test: wraps returns the library with its own types
+const typedCron: { schedule(expression: string, task: () => void, options?: { name?: string }): { stop(): void } } = {
+    schedule: () => ({ stop: () => {} }),
+};
+const monitoredCron = cronitor.wraps(typedCron);
+monitoredCron.schedule('*/5 * * * *', function sendInvoices() {}, { name: 'send-invoices' }).stop();
+
+// Test: wrap takes the monitor key from the function
+const wrappedByName = cronitor.wrap(async function nightlySync(n: number) { return n * 2; });
+const wrappedByOption = cronitor.wrap((n: number) => n * 2, { name: 'nightly-sync', rethrow: false });
+(async () => {
+    const doubledByName: number = await wrappedByName(21);
+    const maybeDoubledByOption: number | undefined = await wrappedByOption(21);
+    void doubledByName;
+    void maybeDoubledByOption;
+})();
+
 // Test: Error classes should be accessible
 const error1: Cronitor.MonitorNotCreated = new Cronitor.MonitorNotCreated('test');
 const error2: Cronitor.ConfigError = new Cronitor.ConfigError('test');
