@@ -549,6 +549,31 @@ describe('Error Tracking', () => {
             expect(await scheduled()).to.equal(undefined);
         });
 
+        it('wraps the cron library from version 3, which exports CronJob and no job()', async () => {
+            const states = [];
+            const completed = new Promise((resolve) => {
+                nock('https://cronitor.link')
+                    .get('/ping/api_key/cron-job')
+                    .query(true)
+                    .times(2)
+                    .reply(function (uri) {
+                        states.push(/[?&]state=([^&]+)/.exec(uri)[1]);
+                        if (states.length === 2) resolve();
+                        return [200, 'ok'];
+                    });
+            });
+
+            const client = Cronitor('api_key');
+            client.wraps(require('cron'));
+            let runs = 0;
+            const job = client.job('cron-job', '0 0 1 1 *', () => { runs += 1; });
+            job.fireOnTick();
+            await completed;
+
+            expect(runs).to.eq(1);
+            expect(states).to.deep.equal(['run', 'complete']);
+        });
+
         it('waits for the captured event to be sent before the wrapper settles', async () => {
             nock('https://cronitor.link')
                 .get('/ping/api_key/short-lived-job')
