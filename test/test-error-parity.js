@@ -576,4 +576,35 @@ describe('Error Capture Parity', () => {
             expect(result.leakedTags).to.equal(0);
         });
     }
+
+    // F5: Node removes a once listener before it calls it. A handler that looks for other listeners
+    // only when its own turn comes no longer sees the once listener that just handled the error.
+    describe('a program with its own uncaughtException or unhandledRejection listener', () => {
+        const child = path.join(__dirname, 'support', 'own-listener-child.js');
+        const lastErrorLine = (stderr) => (stderr.match(/^Error: boom \d+$/m) || [null])[0];
+
+        for (const eventName of ['uncaughtException', 'unhandledRejection']) {
+            for (const [mode, errors] of [['once-before', 1], ['once-before', 2], ['prepend-once-after', 1], ['prepend-once-after', 2], ['once-after', 2], ['on-before', 2]]) {
+                it(`ends like plain Node: ${eventName}, ${mode}, ${errors} error(s)`, async function () {
+                    this.timeout(CHILD_PROCESS_TEST_TIMEOUT_MS);
+                    nock.enableNetConnect('127.0.0.1');
+                    const collector = await startCollector();
+                    try {
+                        const [plain, withSdk] = await Promise.all([
+                            runNode([child, eventName, mode, String(errors), 'plain']),
+                            runNode([child, eventName, mode, String(errors), 'sdk', collector.baseUrl]),
+                        ]);
+                        expect(withSdk.stdout).to.equal(plain.stdout);
+                        expect(withSdk.exitCode).to.equal(plain.exitCode);
+                        expect(lastErrorLine(withSdk.stderr)).to.equal(lastErrorLine(plain.stderr));
+                        expect(collector.events.map((e) => e.exception.values[0].value)).to.deep.equal(
+                            Array.from({ length: errors }, (_, i) => `boom ${i + 1}`)
+                        );
+                    } finally {
+                        await collector.close();
+                    }
+                });
+            }
+        }
+    });
 });
