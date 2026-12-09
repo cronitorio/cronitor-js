@@ -563,6 +563,50 @@ describe('Error Tracking', () => {
             });
         });
 
+        it('sends an event for every failed run of a job that fails the same way each time', async () => {
+            const failSeries = [];
+            nock('https://cronitor.link')
+                .get('/ping/api_key/repeat-job')
+                .query(true)
+                .times(6)
+                .reply(function (uri) {
+                    const params = new URL(uri, 'https://cronitor.link').searchParams;
+                    if (params.get('state') === 'fail') failSeries.push(params.get('series'));
+                    return [200, 'ok'];
+                });
+            const events = collectEvents(3);
+
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
+            function importRows() { throw new Error('nightly import failed'); }
+            const job = client.wrap('repeat-job', async () => importRows(), { rethrow: false });
+            for (let run = 0; run < 3; run += 1) {
+                await job();
+            }
+            await client.flush();
+
+            expect(new Set(failSeries).size).to.equal(3);
+            expect(events.map((event) => event.tags['cronitor.series'])).to.deep.equal(failSeries);
+            expect(events.map((event) => event.exception.values[0].value)).to.deep.equal(Array(3).fill('nightly import failed'));
+        });
+
+        it('still sends one event for the same error captured twice in a row within one run', async () => {
+            nock('https://cronitor.link').get('/ping/api_key/one-run-job').query(true).times(2).reply(200, 'ok');
+            const events = collectEvents(2);
+
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
+            const ids = [];
+            await client.wrap('one-run-job', async () => {
+                for (let i = 0; i < 2; i += 1) {
+                    ids.push(client.captureException(new Error('row rejected')));
+                }
+            })();
+            await client.flush();
+
+            expect(ids[0]).to.be.a('string');
+            expect(ids[1]).to.equal(null);
+            expect(events).to.have.lengthOf(1);
+        });
+
         it('rejects with the original error by default', async () => {
             let envelopeBody = null;
             nock('https://cronitor.link')
