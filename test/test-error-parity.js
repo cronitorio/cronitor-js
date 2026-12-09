@@ -577,6 +577,18 @@ describe('Error Capture Parity', () => {
         });
     }
 
+    // F13: before Node 15 an unhandled rejection is a warning, not an error that ends the process.
+    it('reads the unhandled-rejections mode of the running Node version', () => {
+        const { getUnhandledRejectionMode } = require('../lib/handlers');
+        expect(getUnhandledRejectionMode([], '', '14.21.3')).to.equal('default');
+        expect(getUnhandledRejectionMode([], '', '12.22.12')).to.equal('default');
+        expect(getUnhandledRejectionMode([], '', '15.0.0')).to.equal('throw');
+        expect(getUnhandledRejectionMode([], '', '22.23.5')).to.equal('throw');
+        expect(getUnhandledRejectionMode(['--unhandled-rejections=strict'], '', '14.21.3')).to.equal('strict');
+        expect(getUnhandledRejectionMode([], '--unhandled-rejections=warn', '14.21.3')).to.equal('warn');
+        expect(getUnhandledRejectionMode([], '')).to.equal('throw');
+    });
+
     // F11: an event whose beforeSend never settled kept one of the 64 sending slots for good.
     it('gives up on a beforeSend that does not settle within ingestTimeout, and drops that event', async () => {
         const events = collectEvents(1);
