@@ -110,8 +110,8 @@ describe('Express integration', () => {
         expect(capture.getActiveScope().user).to.be.null;
     });
 
-    it('honours trust proxy for user.ip_address and falls back to socket address', async () => {
-        const events = collectEvents(2);
+    it('honours trust proxy for user.ip_address, survives client disconnect, and falls back to socket address', async () => {
+        const events = collectEvents(3);
         const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
 
         const untrusted = express();
@@ -125,18 +125,38 @@ describe('Express integration', () => {
         client.setupExpressErrorHandler(oneHop);
         oneHop.use((err, _req, res, _next) => res.status(500).end(err.message));
 
+        const loopback = express();
+        loopback.set('trust proxy', 'loopback');
+        loopback.get('/late', (_req, _res, next) => { setTimeout(() => next(new Error('late-abort')), 80); });
+        client.setupExpressErrorHandler(loopback);
+        loopback.use((err, _req, res, _next) => { if (!res.headersSent) res.status(500).end(err.message); });
+
         await withServer(untrusted, async (port) => {
             await send(port, { path: '/u', headers: { 'x-forwarded-for': '6.6.6.6', 'x-real-ip': '7.7.7.7' } });
         });
         await withServer(oneHop, async (port) => {
             await send(port, { path: '/h', headers: { 'x-forwarded-for': '6.6.6.6, 198.51.100.7' } });
         });
+        await withServer(loopback, async (port) => {
+            await new Promise((resolve) => {
+                const req = http.request({
+                    hostname: '127.0.0.1', port, path: '/late',
+                    headers: { 'x-forwarded-for': '6.6.6.6, 198.51.100.7' },
+                });
+                req.on('error', () => {});
+                req.end();
+                setTimeout(() => { req.destroy(); resolve(); }, 20);
+            });
+            await new Promise((r) => setTimeout(r, 150));
+        });
         await client.flush();
 
         const uEv = events.find((e) => e.exception.values[0].value === 'untrusted');
         const hEv = events.find((e) => e.exception.values[0].value === 'one-hop');
+        const lEv = events.find((e) => e.exception.values[0].value === 'late-abort');
         expect(uEv.user.ip_address).to.equal('127.0.0.1');
         expect(hEv.user.ip_address).to.equal('198.51.100.7');
+        expect(lEv.user.ip_address).to.equal('198.51.100.7');
     });
 
     it('captures sync throws and async rejections with route templates while running app error handlers', async () => {
@@ -179,8 +199,8 @@ describe('Express integration', () => {
         expect(arrEv.transaction).to.equal('GET /b');
     });
 
-    it('filters sensitive headers, cookies, query params, and nested body fields and truncates large bodies', async () => {
-        const events = collectEvents(3);
+    it('filters sensitive headers, cookies, query params, and nested body fields and bounds body serialization', async () => {
+        const events = collectEvents(4);
         const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
         const app = express();
         app.use(express.json({ limit: '50kb' }));
@@ -190,24 +210,37 @@ describe('Express integration', () => {
         app.post('/login', (req) => { seenBodyPassword = req.body.password; throw new Error('login failed'); });
         app.post('/large', () => { throw new Error('large failed'); });
         app.post('/oversize', () => { throw new Error('oversize failed'); });
+        app.post('/longkey', () => { throw new Error('longkey failed'); });
         client.setupExpressErrorHandler(app);
         app.use((err, _req, res, _next) => res.status(500).end(err.message));
+
+        const longKeyChildren = {};
+        for (let i = 0; i < 430; i += 1) {
+            longKeyChildren[`k${i}`] = 0;
+        }
+        const longKeyBody = JSON.stringify({ ['A'.repeat(6800)]: longKeyChildren });
+        let longKeyMs = 0;
 
         await withServer(app, async (port) => {
             await send(port, {
                 method: 'POST',
-                path: '/login?author=ada&passage=ok&tokenizer=bpe&token=t123&user_password=pw1&api-key=k1&user[password]=hunter2&card[number]=4111111111111111&password1=p1',
+                path: '/login?author=ada&passage=ok&tokenizer=bpe&token=t123&user_password=pw1&api-key=k1&user[password]=hunter2&card[number]=4111111111111111&cards[0][number]=4111111111111111&card[details][number]=4242424242424242&password1=p1&identity=i1&sso=s1&saml=s2&license_key=lk',
                 headers: {
                     'content-type': 'application/json', 'authorization': 'Bearer secret',
-                    'api-key': 'ak_raw', 'x-api-key': 'ak_live', 'x-session-id': 'sess_1', 'x-author': 'ada',
-                    'cookie': 'theme=dark; session_id=s1; connect.sid=s2; csrf_token=c3; jwt=eyJSECRET; JSESSIONID=SESS1; PHPSESSID=SESS2',
+                    'api-key': 'ak_raw', 'x-api-key': 'ak_live', 'x-session-id': 'sess_1',
+                    'x-identity': 'xid', 'x-author': 'ada',
+                    'cookie': 'theme=dark; _ga=ga1; session_id=s1; connect.sid=s2; csrf_token=c3; jwt=eyJSECRET; JSESSIONID=SESS1; PHPSESSID=SESS2; remember_web_1=rmb; __Secure-3PSID=g3p; __Host-GAPS=hg; AWSALB=alb; __stripe_mid=stm; oidc_state=os; pkce_verifier=pk; cognito_user=cg; mfa_trust=mf; nonce=nc; identity=id; sso_ticket=sso; saml_resp=saml; my_key=mk',
                 },
                 body: JSON.stringify({
                     email: 'ada@example.com', password: 'hunter2', password1: 'pw1', password2: 'pw2',
                     newpassword: 'np', password_confirmation: 'np', author: 'ada',
                     credit_card: '4111111111111111', pan: '4111111111111111', pin: '1234', cvv2: '999',
                     social_security_number: '123-45-6789', shipping: 'express', company: 'acme',
-                    card: { number: '4242424242424242', exp: '12/30', cvc: '123' },
+                    max_tokens: 256, is_private: true, authorized: false, authenticated: true, sessions: 3,
+                    credit: { card_holder: 'Ann' },
+                    card: { number: '4242424242424242', exp: '12/30', cvc: '123', details: { number: '4242424242424242' } },
+                    cards: [{ number: '4111111111111111' }],
+                    source: { number: '4000000000000002', cvc: '1' },
                     nested: { card_number: '4111', accessToken: 'at_1', passage: 'keep' },
                 }),
             });
@@ -219,6 +252,12 @@ describe('Express integration', () => {
                 method: 'POST', path: '/oversize', headers: { 'content-type': 'text/plain' },
                 body: JSON.stringify({ password: 'LEAK', pad: 'x'.repeat(1100000) }),
             });
+            const t0 = Date.now();
+            await send(port, {
+                method: 'POST', path: '/longkey', headers: { 'content-type': 'application/json' },
+                body: longKeyBody,
+            });
+            longKeyMs = Date.now() - t0;
             await client.flush();
         });
 
@@ -226,14 +265,19 @@ describe('Express integration', () => {
         const ev = events.find((e) => e.exception.values[0].value === 'login failed');
         expect(ev.request.headers).to.include({
             authorization: '[Filtered]', 'api-key': '[Filtered]', 'x-api-key': '[Filtered]',
-            'x-session-id': '[Filtered]', cookie: '[Filtered]', 'x-author': 'ada',
+            'x-session-id': '[Filtered]', 'x-identity': '[Filtered]', cookie: '[Filtered]', 'x-author': 'ada',
         });
         expect(ev.request.cookies).to.deep.equal({
-            theme: 'dark', session_id: '[Filtered]', 'connect.sid': '[Filtered]', csrf_token: '[Filtered]',
-            jwt: '[Filtered]', JSESSIONID: '[Filtered]', PHPSESSID: '[Filtered]',
+            theme: 'dark', _ga: 'ga1', session_id: '[Filtered]', 'connect.sid': '[Filtered]',
+            csrf_token: '[Filtered]', jwt: '[Filtered]', JSESSIONID: '[Filtered]', PHPSESSID: '[Filtered]',
+            remember_web_1: '[Filtered]', '__Secure-3PSID': '[Filtered]', '__Host-GAPS': '[Filtered]',
+            AWSALB: '[Filtered]', __stripe_mid: '[Filtered]', oidc_state: '[Filtered]',
+            pkce_verifier: '[Filtered]', cognito_user: '[Filtered]', mfa_trust: '[Filtered]',
+            nonce: '[Filtered]', identity: '[Filtered]', sso_ticket: '[Filtered]',
+            saml_resp: '[Filtered]', my_key: '[Filtered]',
         });
         expect(ev.request.query_string).to.equal(
-            'author=ada&passage=ok&tokenizer=bpe&token=[Filtered]&user_password=[Filtered]&api-key=[Filtered]&user[password]=[Filtered]&card[number]=[Filtered]&password1=[Filtered]'
+            'author=ada&passage=ok&tokenizer=bpe&token=[Filtered]&user_password=[Filtered]&api-key=[Filtered]&user[password]=[Filtered]&card[number]=[Filtered]&cards[0][number]=[Filtered]&card[details][number]=[Filtered]&password1=[Filtered]&identity=[Filtered]&sso=[Filtered]&saml=[Filtered]&license_key=[Filtered]'
         );
         expect(ev.request.url).to.include(ev.request.query_string);
         expect(JSON.parse(ev.request.data)).to.deep.equal({
@@ -241,7 +285,11 @@ describe('Express integration', () => {
             newpassword: '[Filtered]', password_confirmation: '[Filtered]', author: 'ada',
             credit_card: '[Filtered]', pan: '[Filtered]', pin: '[Filtered]', cvv2: '[Filtered]',
             social_security_number: '[Filtered]', shipping: 'express', company: 'acme',
-            card: { number: '[Filtered]', exp: '12/30', cvc: '[Filtered]' },
+            max_tokens: 256, is_private: true, authorized: false, authenticated: true, sessions: 3,
+            credit: { card_holder: 'Ann' },
+            card: { number: '[Filtered]', exp: '[Filtered]', cvc: '[Filtered]', details: { number: '[Filtered]' } },
+            cards: [{ number: '[Filtered]' }],
+            source: { number: '[Filtered]', cvc: '[Filtered]' },
             nested: { card_number: '[Filtered]', accessToken: '[Filtered]', passage: 'keep' },
         });
         const largeEv = events.find((e) => e.exception.values[0].value === 'large failed');
@@ -250,6 +298,9 @@ describe('Express integration', () => {
         expect(largeEv.request.data).to.include('"password":"[Filtered]"');
         const oversizeEv = events.find((e) => e.exception.values[0].value === 'oversize failed');
         expect(oversizeEv.request.data).to.equal('[Filtered: body too large]');
+        const longKeyEv = events.find((e) => e.exception.values[0].value === 'longkey failed');
+        expect(longKeyMs).to.be.below(500);
+        expect(Buffer.byteLength(longKeyEv.request.data, 'utf8')).to.be.at.most(10240);
     });
 
     it('skips 4xx by default, supports shouldHandleError/requestData, and is a no-op without ingestKey', async () => {
