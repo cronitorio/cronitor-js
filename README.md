@@ -258,7 +258,24 @@ monitor.captureException(new Error('order failed'));
 monitor.captureMessage('Import finished with warnings', { level: 'warning' });
 ```
 
-`captureException` and `captureMessage` return the event id string, or `null` if nothing was sent (for example when `ingestKey` is not configured, or when called without an error or message). A value that is not an `Error`, such as a string passed to `captureException` or thrown by a wrapped function, is sent as text without a stack trace. Events include `error.cause` chains, the members of an `AggregateError` (up to 10 errors per event), V8 stack frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a string or an array of strings for custom grouping. Long values are cut: a fingerprint to 32 parts of 1,024 characters, `release` and `environment` to 255 characters, and an error name to 128.
+`captureException` and `captureMessage` return the event id string, or `null` if nothing was sent (for example when `ingestKey` is not configured, when an event matches `ignoreErrors`, or when called without an error or message). A value that is not an `Error`, such as a string passed to `captureException` or thrown by a wrapped function, is sent as text without a stack trace. Events include `error.cause` chains, the members of an `AggregateError` (up to 10 errors per event), V8 stack frames with five lines of source context, runtime/os/device/app/culture contexts, breadcrumbs, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a string or an array of strings for custom grouping. Long values are cut: a fingerprint to 32 parts of 1,024 characters, `release` and `environment` to 255 characters, and an error name to 128.
+
+When `ingestKey` is configured, Cronitor also records console and outgoing HTTP breadcrumbs (`breadcrumbs`, default `true`, or `{ console, http }`), attaches call-site stack traces to `captureMessage` (`attachStacktrace`, default `true`), deduplicates consecutive identical events (`dedupe`, default `true`), and installs `uncaughtException` and `unhandledRejection` handlers (`captureUncaughtExceptions` and `captureUnhandledRejections`, both default `true`, flushing up to `shutdownTimeout` ms, default `2000`). Use `ignoreErrors` (array of strings or RegExps), `beforeBreadcrumb(crumb, hint)`, `maxBreadcrumbs` (default `100`), and `beforeSend(event, hint)` (sync or async, return `null` to drop) to filter or enrich events.
+
+### Scopes and context
+
+Attach user info, tags, extra data, named contexts, and breadcrumbs to the active scope with `setUser`, `setTag`, `setTags`, `setContext`, `setExtra`, `setExtras`, and `addBreadcrumb`. Use `withScope(fn)` to run sync or async work in an isolated clone of the active scope (`cronitor.wrap` runs each job invocation inside `withScope` automatically):
+
+```javascript
+cronitor.setTag('service', 'billing');
+
+await cronitor.withScope(async () => {
+    cronitor.setUser({ id: 'usr_42', email: 'ada@example.com' });
+    cronitor.setContext('order', { id: 'ord_99', total: 1995 });
+    cronitor.addBreadcrumb({ category: 'checkout', message: 'Charging card' });
+    cronitor.captureException(new Error('card declined'));
+});
+```
 
 Call `await cronitor.flush(2000)` to wait for in-flight envelopes to settle (for example at the end of a serverless handler). `flush()` resolves to `true` if drained and `false` on timeout, and never throws. At most 64 events are sent at the same time; an event captured while 64 are waiting for a response is dropped, the capture call returns `null`, and a warning is logged. When an event cannot be sent (a connection error, a timeout, or a response that is not a success), one warning is logged with `console.warn`; later failures are silent until an event is sent successfully.
 

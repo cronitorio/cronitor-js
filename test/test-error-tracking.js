@@ -348,9 +348,20 @@ describe('Error Tracking', () => {
             expect(event.exception.values).to.have.lengthOf(2);
             expect(event.exception.values[0].type).to.eq('TypeError');
             expect(event.exception.values[0].value).to.eq('connection reset');
+            expect(event.exception.values[0].mechanism).to.deep.equal({
+                type: 'chained',
+                handled: true,
+                source: 'cause',
+                exception_id: 1,
+                parent_id: 0,
+            });
             expect(event.exception.values[1].type).to.eq('Error');
             expect(event.exception.values[1].value).to.eq('order import failed');
-            expect(event.exception.values[1].mechanism).to.deep.equal({ type: 'generic', handled: true });
+            expect(event.exception.values[1].mechanism).to.deep.equal({
+                type: 'generic',
+                handled: true,
+                exception_id: 0,
+            });
 
             const frames = event.exception.values[1].stacktrace.frames;
             expect(frames.length).to.be.above(0);
@@ -379,9 +390,9 @@ describe('Error Tracking', () => {
             await client.flush();
 
             expect(events[0].exception.values.map((value) => [value.type, value.value])).to.deep.equal([
+                ['RangeError', 'member two'],
                 ['Error', 'root of one'],
                 ['TypeError', 'member one'],
-                ['RangeError', 'member two'],
                 ['AggregateError', 'batch failed'],
             ]);
             expect(events[1].exception.values).to.have.lengthOf(10);
@@ -470,6 +481,7 @@ describe('Error Tracking', () => {
             const client = Cronitor('api_key', {
                 ingestKey: 'ing_key',
                 environment: 'production',
+                attachStacktrace: false,
             });
             const monitor = new client.Monitor('nightly-job');
 
@@ -654,7 +666,7 @@ describe('Error Tracking', () => {
                     return {};
                 });
 
-            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key', dedupe: false });
             const boom = new Error('fails in the inner job');
             const inner = client.wrap('inner-job', () => { throw boom; });
             const outer = client.wrap('outer-job', () => inner());

@@ -21,6 +21,20 @@ const cronitorIngestKeyOnly = Cronitor({
     ingestKey: 'ing_abc123',
     environment: 'production',
     release: '2.7.0',
+    maxBreadcrumbs: 50,
+    breadcrumbs: { console: true, http: false },
+    beforeBreadcrumb: (crumb) => (crumb.category === 'console' ? null : crumb),
+    captureUncaughtExceptions: true,
+    captureUnhandledRejections: true,
+    shutdownTimeout: 1500,
+    attachStacktrace: true,
+    beforeSend: async (event, hint) => {
+        void hint.originalException;
+        void hint.event_id;
+        return event;
+    },
+    ignoreErrors: ['ResizeObserver', /^ECONNRESET/],
+    dedupe: true,
 });
 const cronitorUndefinedKey = Cronitor(undefined, {
     ingestKey: 'ing_abc123',
@@ -145,6 +159,27 @@ const wrappedNoRethrow = cronitor.wrap('my-quiet-job', (n: number) => n * 2, { r
     void alwaysDoubled;
 })();
 
+// Test: Scope API
+cronitorWithConfig.setUser({ id: 'u_1', email: 'a@example.com' });
+cronitorWithConfig.setUser(null);
+cronitorWithConfig.setTag('region', 'us-east-1');
+cronitorWithConfig.setTags({ retry: 2, dryRun: false });
+cronitorWithConfig.setContext('order', { id: 42 });
+cronitorWithConfig.setContext('order', null);
+cronitorWithConfig.setExtra('batch', 7);
+cronitorWithConfig.setExtras({ attempt: 1 });
+cronitorWithConfig.addBreadcrumb({ category: 'auth', message: 'signed in', level: 'info', data: { method: 'oauth' } });
+const scopedSync: number = cronitorWithConfig.withScope((scope) => {
+    scope.setTag('scoped', 'yes');
+    return 42;
+});
+const scopedAsync: Promise<string> = cronitorWithConfig.withScope(async (scope) => {
+    scope.setUser({ id: 'u_2' });
+    return 'done';
+});
+void scopedSync;
+void scopedAsync;
+
 // Test: Error tracking capture & flush
 const capturedErrId: string | null = cronitorWithConfig.captureException(new Error('boom'), {
     monitor: 'import-orders',
@@ -153,6 +188,8 @@ const capturedErrId: string | null = cronitorWithConfig.captureException(new Err
     tags: { region: 'us-east-1', retry: 2 },
     extra: { batch: 42 },
     fingerprint: ['import-orders', 'timeout'],
+    user: { id: 'u_9' },
+    contexts: { checkout: { cartSize: 3 } },
 });
 const capturedMsgId: string | null = cronitorWithConfig.captureMessage('Disk 90% full', {
     level: 'warning',
