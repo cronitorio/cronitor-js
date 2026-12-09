@@ -577,6 +577,31 @@ describe('Error Capture Parity', () => {
         });
     }
 
+    // F11: an event whose beforeSend never settled kept one of the 64 sending slots for good.
+    it('gives up on a beforeSend that does not settle within ingestTimeout, and drops that event', async () => {
+        const events = collectEvents(1);
+        const warnings = [];
+        const realWarn = console.warn;
+        console.warn = (...args) => warnings.push(args.join(' '));
+        try {
+            const client = Cronitor('api_key', {
+                ingestKey: 'ing_key', breadcrumbs: false, dedupe: false, ingestTimeout: 40,
+                beforeSend: (event) => (event.tags && event.tags.hang ? new Promise(() => {}) : event),
+            });
+            for (let i = 0; i < 64; i += 1) {
+                expect(client.captureException(new Error(`hang ${i}`), { tags: { hang: '1' } })).to.be.a('string');
+            }
+            expect(client.captureException(new Error('queue is full'))).to.equal(null);
+            expect(await client.flush(1000)).to.equal(true);
+            expect(client.captureException(new Error('healthy'))).to.be.a('string');
+            expect(await client.flush(1000)).to.equal(true);
+        } finally {
+            console.warn = realWarn;
+        }
+        expect(events.map((e) => e.exception.values[0].value)).to.deep.equal(['healthy']);
+        expect(warnings.filter((w) => w.includes('beforeSend did not settle'))).to.have.lengthOf(1);
+    });
+
     // F10: process-level events and automatic breadcrumbs followed the client created last.
     it('applies each client\'s own process-handler and breadcrumb options when a process has two clients', async function () {
         this.timeout(CHILD_PROCESS_TEST_TIMEOUT_MS);
