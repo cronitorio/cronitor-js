@@ -225,6 +225,7 @@ describe('Express integration', () => {
             ['registration[company_profile_attributes][primary_contact_attributes][user_account_attributes][login_details_attributes][current][password]', 'hunter2'],
             ['checkout[order_attributes][billing_profile_attributes][shipping_address_attributes][0][payment_methods_attributes][0][stored][card][number]', '4111111111111111'],
             ['user[organization_memberships_attributes][0][organization_attributes][billing_contact_attributes][primary_user_attributes][api_key]', 'sk_live_abc'],
+            ['user[password][history][0][value]', 'oldPw!'],
         ];
         const longFormQs = longFormKeys.map(([k, v]) => `${encodeURIComponent(k)}=${v}`).join('&');
         let longKeyMs = 0;
@@ -317,9 +318,9 @@ describe('Express integration', () => {
         });
         const formEv = events.find((e) => e.exception.values[0].value === 'form failed');
         expect(decodeURIComponent(formEv.request.query_string).split('&').map((p) => p.split('=').pop()))
-            .to.deep.equal(['[Filtered]', '[Filtered]', '[Filtered]']);
+            .to.deep.equal(['[Filtered]', '[Filtered]', '[Filtered]', '[Filtered]']);
         expect(Object.values(JSON.parse(formEv.request.data)))
-            .to.deep.equal(['[Filtered]', '[Filtered]', '[Filtered]']);
+            .to.deep.equal(['[Filtered]', '[Filtered]', '[Filtered]', '[Filtered]']);
         const largeEv = events.find((e) => e.exception.values[0].value === 'large failed');
         expect(Buffer.byteLength(largeEv.request.data, 'utf8')).to.be.at.most(10240);
         expect(largeEv.request.data.endsWith('...')).to.equal(true);
