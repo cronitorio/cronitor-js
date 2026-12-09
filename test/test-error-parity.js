@@ -282,7 +282,7 @@ describe('Error Capture Parity', () => {
         expect([deepFrames[0].function, deepFrames[49].function]).to.deep.equal(['f49', 'f0']);
 
         const events = collectEvents(4);
-        const client = Cronitor('api_key', { ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const client = Cronitor('api_key', { ingestKey: 'ing_key', breadcrumbs: false, dedupe: false, attachStacktrace: true });
         const idAgg = client.captureException(new AggregateError([new TypeError('first'), new RangeError('second')], 'batch failed'));
         const idCause = client.captureException(new Error('root', { cause: new TypeError('cause') }), { handled: false });
         const idMsg = (function callerHelper() { return client.captureMessage('msg with stack'); })();

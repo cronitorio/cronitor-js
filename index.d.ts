@@ -170,6 +170,10 @@ declare namespace Cronitor {
         captureUncaughtExceptions?: boolean;
         captureUnhandledRejections?: boolean;
         shutdownTimeout?: number;
+        /**
+         * Attach the call-site stack trace to `captureMessage` events. Default `false`.
+         * With a stack, Cronitor groups message events by the call site and not by the message text.
+         */
         attachStacktrace?: boolean;
         beforeSend?: (event: CaptureEvent, hint: EventHint) => CaptureEvent | null | Promise<CaptureEvent | null>;
         ignoreErrors?: Array<string | RegExp>;

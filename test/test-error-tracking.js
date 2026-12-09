@@ -429,7 +429,9 @@ describe('Error Tracking', () => {
             client.captureMessage('oversized env option', { fingerprint: big, env: big });
             await client.flush();
 
-            const [withError, withMessage] = events;
+            // The message has no source lines to read, so it can arrive before the error.
+            const withError = events.find((event) => event.exception);
+            const withMessage = events.find((event) => event.message);
             expect(withError.fingerprint.map((part) => part.length)).to.deep.equal(new Array(32).fill(1024));
             expect(withError.release).to.have.lengthOf(255);
             expect(withError.environment).to.have.lengthOf(255);
@@ -469,6 +471,36 @@ describe('Error Tracking', () => {
     });
 
     describe('captureMessage & Monitor bindings', () => {
+        // F7: the server groups an event with frames by its frames, and an event without them by its
+        // message. With the stack attached by default, every message sent through one logging helper
+        // landed in one group and the same message from two call sites in two.
+        it('sends no stack with a message by default, and the call-site stack with attachStacktrace: true', async () => {
+            const events = collectEvents(4);
+            const helper = (client, text) => client.captureMessage(text, { level: 'warning' });
+
+            const byDefault = Cronitor('api_key', { ingestKey: 'ing_key', dedupe: false });
+            helper(byDefault, 'disk usage above 90%');
+            (function otherCallSite() { byDefault.captureMessage('disk usage above 90%', { level: 'warning' }); })();
+            await byDefault.flush();
+            const withStack = Cronitor('api_key', { ingestKey: 'ing_key', dedupe: false, attachStacktrace: true });
+            helper(withStack, 'disk usage above 90%');
+            helper(withStack, 'cache warm-up skipped');
+            await withStack.flush();
+
+            expect(events).to.have.lengthOf(4);
+            for (const event of events.slice(0, 2)) {
+                expect(event.message).to.deep.equal({ formatted: 'disk usage above 90%' });
+                expect(event).to.not.have.property('exception');
+                expect(event).to.not.have.property('stacktrace');
+                expect(event).to.not.have.property('threads');
+            }
+            for (const event of events.slice(2)) {
+                const [value] = event.exception.values;
+                expect(value.mechanism).to.deep.equal({ type: 'generic', handled: true, synthetic: true });
+                expect(value.stacktrace.frames[value.stacktrace.frames.length - 1].function).to.equal('helper');
+            }
+        });
+
         it('sends message event with fingerprint string coerced to array and no exception field', async () => {
             let capturedBody = null;
             const scope = nock('https://cronitor.link')
