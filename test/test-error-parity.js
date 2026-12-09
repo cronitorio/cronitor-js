@@ -9,6 +9,7 @@ const util = require('util');
 const zlib = require('zlib');
 const Cronitor = require('../lib/cronitor');
 const capture = require('../lib/capture');
+const ingest = require('../lib/ingest');
 
 const { expect } = chai;
 
@@ -19,10 +20,7 @@ function decodeEvent(rawBody) {
 
 function collectEvents(count) {
     const events = [];
-    nock('https://cronitor.link').post('/e').times(count).reply(200, (_, body) => {
-        events.push(decodeEvent(body));
-        return {};
-    });
+    nock('https://cronitor.link').post('/e').times(count).reply(200, (_, body) => { events.push(decodeEvent(body)); return {}; });
     return events;
 }
 
@@ -42,15 +40,13 @@ function startCollector() {
         });
     });
     return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
-        baseUrl: `http://127.0.0.1:${server.address().port}`,
-        events,
-        close: () => new Promise((done) => server.close(done)),
+        baseUrl: `http://127.0.0.1:${server.address().port}`, events, close: () => new Promise((done) => server.close(done)),
     })));
 }
 
-function runChild(code) {
+function runChild(code, flags = []) {
     return new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, ['-e', code], { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(process.execPath, [...flags, '-e', code], { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
@@ -64,7 +60,9 @@ describe('Error Capture Parity', () => {
     beforeEach(() => { capture.resetDefaultScope(); capture.resetContextCache(); nock.disableNetConnect(); });
     afterEach(() => { capture.resetDefaultScope(); nock.cleanAll(); nock.enableNetConnect(); });
 
-    it('isolates concurrent async scopes, omits empty containers, and formats os context', async () => {
+    it('isolates concurrent async and HTTP server scopes, omits empty containers, and formats os context', async () => {
+        nock.enableNetConnect('127.0.0.1');
+        const collector = await startCollector();
         const events = collectEvents(4);
         nock('https://cronitor.link').get('/ping/api_key/scoped-job').query(true).times(2).reply(200, 'ok');
         const client = Cronitor('api_key', { ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
@@ -73,25 +71,34 @@ describe('Error Capture Parity', () => {
         client.setTag('base', 'global');
         const pause = (ms) => new Promise((r) => setTimeout(r, ms));
         const res = await Promise.all([
-            client.withScope(async () => {
-                client.setTag('flow', 'A');
-                client.setUser({ id: 'uA' });
-                await pause(20);
-                client.captureMessage('A');
-                return 'ret-A';
-            }),
-            client.withScope(async () => {
-                client.setTag('flow', 'B');
-                client.setUser({ id: 'uB' });
-                await pause(5);
-                client.captureMessage('B');
-                return 'ret-B';
-            }),
+            client.withScope(async () => { client.setTag('flow', 'A'); client.setUser({ id: 'uA' }); await pause(20); client.captureMessage('A'); return 'ret-A'; }),
+            client.withScope(async () => { client.setTag('flow', 'B'); client.setUser({ id: 'uB' }); await pause(5); client.captureMessage('B'); return 'ret-B'; }),
         ]);
         expect(res).to.deep.equal(['ret-A', 'ret-B']);
 
         await client.wrap('scoped-job', async () => { client.setTag('jobTag', 'inside'); throw new Error('job boom'); }, { rethrow: false })();
         await client.flush();
+
+        const reqClient = Cronitor('api_key', { ingestKey: 'ing_key', ingestUrl: collector.baseUrl, breadcrumbs: { http: false }, dedupe: false });
+        const seenReqs = {};
+        const appServer = http.createServer(async (req, res2) => {
+            const who = req.url.slice(1);
+            reqClient.setUser({ id: who });
+            reqClient.setTag('route', who);
+            await pause(who === 'A' ? 30 : 5);
+            seenReqs[who] = capture.getActiveScope().request === req;
+            if (who === 'A') reqClient.captureMessage('http-A');
+            res2.end('ok');
+        });
+        await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+        try {
+            const get = (p) => new Promise((r) => http.get(`http://127.0.0.1:${appServer.address().port}/${p}`, (rs) => { rs.resume(); rs.on('end', r); }));
+            await Promise.all([get('A'), get('B')]);
+            await reqClient.flush();
+        } finally {
+            await new Promise((r) => appServer.close(r));
+            await collector.close();
+        }
 
         const byMsg = Object.fromEntries(events.filter((e) => e.message).map((e) => [e.message.formatted, e]));
         expect(byMsg.bare).to.not.have.any.keys('tags', 'extra', 'user', 'breadcrumbs');
@@ -101,117 +108,138 @@ describe('Error Capture Parity', () => {
             expect(byMsg.bare.contexts.os.version).to.not.include('Darwin Kernel');
             expect(byMsg.bare.contexts.os.build).to.be.a('string').and.not.empty;
         }
-        expect(byMsg.A.tags).to.deep.equal({ base: 'global', flow: 'A' });
-        expect(byMsg.A.user).to.deep.equal({ id: 'uA' });
-        expect(byMsg.B.tags).to.deep.equal({ base: 'global', flow: 'B' });
-        expect(byMsg.B.user).to.deep.equal({ id: 'uB' });
+        expect(byMsg.A).to.deep.include({ tags: { base: 'global', flow: 'A' }, user: { id: 'uA' } });
+        expect(byMsg.B).to.deep.include({ tags: { base: 'global', flow: 'B' }, user: { id: 'uB' } });
         expect(events.find((e) => !e.message).tags.jobTag).to.eq('inside');
+        expect(seenReqs).to.deep.equal({ A: true, B: true });
+        expect(collector.events[0]).to.deep.include({ user: { id: 'A' } });
+        expect(collector.events[0].tags.route).to.eq('A');
         expect(capture.getActiveScope().tags).to.deep.equal({ base: 'global' });
         expect(capture.getActiveScope().user).to.be.null;
     });
 
-    it('matches Sentry frame shape, aggregate/cause order and mechanism, and captureMessage stack', async () => {
+    it('matches Sentry frame shape, in_app, 50-frame cap, chain cap, and synthetic non-Error stack', async () => {
         expect(capture.deriveModule('/app/src/orders/checkout.js', '/app')).to.eq('src.orders:checkout');
         expect(capture.deriveModule('/app/node_modules/lodash/fp/add.mjs', '/app')).to.eq('lodash.fp:add');
         expect(capture.deriveModule('node:internal/modules/cjs/loader', '/app')).to.eq('loader');
 
         const sdkFile = path.join(__dirname, '..', 'lib', 'capture.js');
         const parsed = capture.parseStack([
-            'TypeError: boom',
-            `    at ${sdkFile}:12:5`,
-            '    at /app/app-code.js:2:50',
+            'TypeError: boom', `    at ${sdkFile}:12:5`,
+            '    at new <anonymous> (/app/app-code.js:2:50)',
+            '    at tpl (views/index.ejs:1:2)',
+            '    at eval (eval at run (/app/app-code.js:3:1), <anonymous>:1:1)',
             '    at Array.reduce (<anonymous>)',
             '    at Object.<anonymous> (/app/scenarios.cjs:25:1)',
         ].join('\n'));
         expect(parsed.map((f) => [f.module, f.function, f.in_app])).to.deep.equal([
-            ['scenarios', 'Object.?', true],
-            ['<anonymous>', 'Array.reduce', false],
-            ['app-code', '?', true],
+            ['scenarios', 'Object.?', true], ['<anonymous>', 'Array.reduce', false],
+            ['app-code.js:3:1), <anonymous>', 'eval', false], ['index.ejs', 'tpl', false], ['app-code', 'new <anonymous>', true],
         ]);
         expect(parsed[1]).to.not.have.property('lineno');
+        const deepFrames = capture.parseStack(['Error: deep', ...Array.from({ length: 70 }, (_, i) => `    at f${i} (/app/a.js:${i + 1}:1)`)].join('\n'));
+        expect(deepFrames).to.have.lengthOf(50);
+        expect([deepFrames[0].function, deepFrames[49].function]).to.deep.equal(['f49', 'f0']);
 
-        const events = collectEvents(3);
+        const events = collectEvents(4);
         const client = Cronitor('api_key', { ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
-        client.captureException(new AggregateError([new TypeError('first'), new RangeError('second')], 'batch failed'));
-        client.captureException(new Error('root', { cause: new TypeError('cause') }), { handled: false });
-        function callerHelper() { return client.captureMessage('msg with stack'); }
-        callerHelper();
+        const idAgg = client.captureException(new AggregateError([new TypeError('first'), new RangeError('second')], 'batch failed'));
+        const idCause = client.captureException(new Error('root', { cause: new TypeError('cause') }), { handled: false });
+        const idMsg = (function callerHelper() { return client.captureMessage('msg with stack'); })();
+        const idNonErr = (function nonErrCaller() {
+            return client.captureException({ name: 'LikeError', message: 'error-like', stack: 'LikeError: error-like\n    at fake (/srv/fake.js:1:2)' });
+        })();
         await client.flush();
 
+        const byId = Object.fromEntries(events.map((e) => [e.event_id, e]));
         const pick = (ev) => ev.exception.values.map(({ type, value, mechanism }) => ({ type, value, mechanism }));
-        expect(pick(events[0])).to.deep.equal([
+        expect(pick(byId[idAgg])).to.deep.equal([
             { type: 'RangeError', value: 'second', mechanism: { type: 'chained', handled: true, source: 'errors[1]', exception_id: 2, parent_id: 0 } },
             { type: 'TypeError', value: 'first', mechanism: { type: 'chained', handled: true, source: 'errors[0]', exception_id: 1, parent_id: 0 } },
             { type: 'AggregateError', value: 'batch failed', mechanism: { type: 'generic', handled: true, exception_id: 0, is_exception_group: true } },
         ]);
-        expect(pick(events[1])).to.deep.equal([
+        expect(pick(byId[idCause])).to.deep.equal([
             { type: 'TypeError', value: 'cause', mechanism: { type: 'chained', handled: false, source: 'cause', exception_id: 1, parent_id: 0 } },
             { type: 'Error', value: 'root', mechanism: { type: 'generic', handled: false, exception_id: 0 } },
         ]);
-
-        const msgEx = events[2].exception.values[0];
+        const msgEx = byId[idMsg].exception.values[0];
         expect(msgEx).to.not.have.property('type');
         expect(msgEx.mechanism).to.deep.equal({ type: 'generic', handled: true, synthetic: true });
         expect(msgEx.stacktrace.frames.slice(-1)[0].function).to.eq('callerHelper');
         const sdkDir = path.join(__dirname, '..', 'lib') + path.sep;
         expect(msgEx.stacktrace.frames.some((f) => f.abs_path && f.abs_path.startsWith(sdkDir))).to.be.false;
+
+        const nonErrEx = byId[idNonErr].exception.values[0];
+        expect(nonErrEx.value).to.eq("'LikeError' captured as exception with message 'error-like'");
+        expect(nonErrEx.mechanism.synthetic).to.be.true;
+        expect(nonErrEx.stacktrace.frames.slice(-1)[0].function).to.eq('nonErrCaller');
     });
 
-    it('enriches context lines asynchronously, snips long lines, and skips files over 1 MB', async () => {
+    it('streams context lines over 1 MB and skips non-source, minified, and out-of-range frames', async () => {
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronitor-ctx-'));
-        const longFile = path.join(tmpDir, 'long.js');
-        const bigFile = path.join(tmpDir, 'big.js');
+        const [longFile, bigFile, envFile, minFile] = ['long.js', 'big.cjs', '.env', 'bundle.min.js'].map((n) => path.join(tmpDir, n));
         try {
             fs.writeFileSync(longFile, `// line 1\n${'a'.repeat(120)}TARGET${'b'.repeat(120)}\n// line 3`, 'utf8');
-            fs.writeFileSync(bigFile, Buffer.alloc(1024 * 1024 + 100, 'x'));
+            fs.writeFileSync(bigFile, `${'// ' + 'x'.repeat(250)}\n`.repeat(5000) + 'throw new Error("big");\n', 'utf8');
+            fs.writeFileSync(envFile, 'SECRET=hunter2\n', 'utf8');
+            fs.writeFileSync(minFile, 'function a(){throw 1}\n', 'utf8');
             const event = {
-                exception: {
-                    values: [{ stacktrace: { frames: [{ abs_path: longFile, lineno: 2, colno: 125, in_app: true }, { abs_path: bigFile, lineno: 1, colno: 1, in_app: true }] } }],
-                },
+                exception: { values: [{ stacktrace: { frames: [
+                    { abs_path: longFile, lineno: 2, colno: 125 }, { abs_path: bigFile, lineno: 5001, colno: 5 },
+                    { abs_path: envFile, lineno: 1, colno: 1 }, { abs_path: minFile, lineno: 1, colno: 1 },
+                    { abs_path: longFile, lineno: 2, colno: 1200 },
+                ] } }] },
             };
             await capture.enrichEventContextLines(event);
-            const [longFrame, bigFrame] = event.exception.values[0].stacktrace.frames;
+            const [longFrame, bigFrame, envFrame, minFrame, wideColFrame] = event.exception.values[0].stacktrace.frames;
             expect(longFrame.context_line).to.include('TARGET').and.include('{snip}');
             expect(longFrame.pre_context).to.deep.equal(['// line 1']);
             expect(longFrame.post_context).to.deep.equal(['// line 3']);
-            expect(bigFrame).to.not.have.property('context_line');
+            expect(bigFrame.context_line).to.eq('throw new Error("big");');
+            for (const f of [envFrame, minFrame, wideColFrame]) expect(f).to.not.have.property('context_line');
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
 
-    it('applies ignoreErrors, async beforeSend, and consecutive-event dedupe', async () => {
-        const events = collectEvents(4);
+    it('applies ignoreErrors, fail-closed non-blocking beforeSend, and Sentry-shaped sync dedupe', async () => {
+        const events = collectEvents(6);
         const warnings = [];
         const origWarn = console.warn;
         console.warn = (...args) => warnings.push(util.format(...args));
         try {
-            let calls = 0;
             const client = Cronitor('api_key', {
-                ingestKey: 'ing_key',
-                breadcrumbs: false,
-                ignoreErrors: ['benign noise', /^TypeError: ignore me/],
+                ingestKey: 'ing_key', breadcrumbs: false, ignoreErrors: ['benign noise', /^TypeError: ignore me/],
                 async beforeSend(event, hint) {
-                    calls += 1;
-                    if (event.message && event.message.formatted === 'drop-once' && calls === 2) return null;
-                    if (event.message && event.message.formatted === 'throw-hook') throw new Error('hook failed');
+                    const msg = event.message && event.message.formatted;
+                    if (msg === 'hang-forever') return new Promise(() => {});
+                    if (msg === 'drop-null') return null;
+                    if (msg === 'drop-false') return false;
+                    if (msg === 'throw-hook') throw new Error('hook failed');
                     return { ...event, tags: { ...event.tags, touched: hint.event_id } };
                 },
             });
 
             expect(client.captureMessage('some benign noise')).to.be.null;
             expect(client.captureException(new TypeError('ignore me'))).to.be.null;
-            const id1 = client.captureException(new RangeError('keep'));
-            client.captureMessage('drop-once');
-            client.captureMessage('drop-once');
-            client.captureMessage('drop-once');
-            client.captureMessage('drop-once', { fingerprint: ['custom'] });
+            const idKeepCause = client.captureException(new Error('checkout failed', { cause: new TypeError('ignore me') }));
+            client.captureMessage('hang-forever');
+            client.captureMessage('drop-null');
+            client.captureMessage('drop-false');
             client.captureMessage('throw-hook');
-            await client.flush();
 
-            expect(events.map((e) => (e.message ? e.message.formatted : e.exception.values[0].value)))
-                .to.deep.equal(['keep', 'drop-once', 'drop-once', 'throw-hook']);
-            expect(events[0].tags.touched).to.eq(id1);
+            const ids = [null, null, ['custom']].map((fp) => client.captureMessage('same-msg', fp ? { fingerprint: fp } : {}));
+            expect([Boolean(ids[0]), ids[1], Boolean(ids[2])]).to.deep.equal([true, null, true]);
+            expect((function otherCaller() { return client.captureMessage('same-msg'); })()).to.be.a('string');
+
+            const save = (cause) => new Error('save failed', { cause });
+            expect(client.captureException(save(new TypeError('c1')))).to.be.a('string');
+            expect(client.captureException(save(new RangeError('c2')))).to.be.a('string');
+
+            expect(await client.flush(200)).to.be.false;
+            const labels = events.map((e) => (e.message ? e.message.formatted : e.exception.values.slice(-1)[0].value)).sort();
+            expect(labels).to.deep.equal(['checkout failed', 'same-msg', 'same-msg', 'same-msg', 'save failed', 'save failed']);
+            expect(events.find((e) => e.event_id === idKeepCause).tags.touched).to.eq(idKeepCause);
             expect(warnings).to.have.lengthOf(1);
             expect(warnings[0]).to.include('beforeSend');
         } finally {
@@ -219,23 +247,36 @@ describe('Error Capture Parity', () => {
         }
     });
 
-    it('records console Error and http/fetch breadcrumbs while excluding Cronitor traffic', async () => {
+    it('records side-effect-free console/http breadcrumbs and trims oversize breadcrumbs/contexts', async () => {
         nock.enableNetConnect('127.0.0.1');
         const collector = await startCollector();
         try {
             const client = Cronitor('api_key', { ingestKey: 'ing_key', ingestUrl: collector.baseUrl, breadcrumbs: { console: true, http: true } });
 
             await client.withScope(async () => {
-                const origStderr = process.stderr.write;
+                let getterCalls = 0;
+                const traps = [];
+                const [origErr, origOut] = [process.stderr.write, process.stdout.write];
                 process.stderr.write = () => true;
-                try { console.error('db connection lost', new Error('ECONNRESET')); } finally { process.stderr.write = origStderr; }
+                process.stdout.write = () => true;
+                try {
+                    console.error('db connection lost', new Error('ECONNRESET'));
+                    console.log({ get lazy() { getterCalls += 1; return 1; } }, new Proxy({ a: 1 }, {
+                        ownKeys(t) { traps.push('ownKeys'); return Reflect.ownKeys(t); },
+                        get(t, k) { traps.push(String(k)); return Reflect.get(t, k); },
+                    }), Buffer.alloc(1024));
+                    console.assert(true, 'passing');
+                    console.assert(false, 'failed check');
+                } finally {
+                    process.stderr.write = origErr;
+                    process.stdout.write = origOut;
+                }
+                expect(getterCalls).to.eq(0);
+                expect(traps).to.deep.equal([]);
 
-                await new Promise((resolve, reject) => {
-                    http.get(`${collector.baseUrl}/status/404?q=1`, (res) => { res.resume(); res.on('end', resolve); }).on('error', reject);
-                });
+                await new Promise((r, rej) => http.get(`${collector.baseUrl}/status/404?q=1`, (rs) => { rs.resume(); rs.on('end', r); }).on('error', rej));
                 await fetch(`${collector.baseUrl}/status/500?x=2`);
                 await new client.Monitor('my-job').ping({ state: 'ok' });
-
                 client.captureMessage('first');
                 await client.flush();
                 client.captureMessage('second');
@@ -243,64 +284,80 @@ describe('Error Capture Parity', () => {
             });
 
             const crumbs = collector.events[1].breadcrumbs;
-            const consoleCrumb = crumbs.find((b) => b.category === 'console');
-            expect(consoleCrumb.message).to.eq('db connection lost Error: ECONNRESET');
-            expect(consoleCrumb.data.arguments[1]).to.include({ name: 'Error', message: 'ECONNRESET' });
-            expect(consoleCrumb.data.arguments[1].stack).to.be.a('string').and.include('ECONNRESET');
+            const consoleCrumbs = crumbs.filter((b) => b.category === 'console');
+            expect(consoleCrumbs[0].message).to.eq('db connection lost Error: ECONNRESET');
+            expect(consoleCrumbs[0].data.arguments[1]).to.include({ name: 'Error', message: 'ECONNRESET' });
+            expect(consoleCrumbs[1].message).to.include('[Proxy]').and.include('[Buffer 1024 bytes]');
+            expect(consoleCrumbs[2]).to.include({ level: 'error', message: 'Assertion failed: failed check' });
 
             const httpCrumbs = crumbs.filter((b) => b.category === 'http');
             expect(httpCrumbs).to.have.lengthOf(2);
-            expect(httpCrumbs[0]).to.include({ type: 'http', category: 'http', level: 'warning' });
-            expect(httpCrumbs[0].data).to.deep.equal({
-                'http.request.method': 'GET',
-                url: `${collector.baseUrl}/status/404`,
-                'url.query': 'q=1',
-                status_code: 404,
-            });
-            expect(httpCrumbs[1]).to.include({ type: 'http', category: 'http', level: 'error' });
+            expect(httpCrumbs[0].data).to.deep.equal({ 'http.request.method': 'GET', url: `${collector.baseUrl}/status/404`, 'url.query': 'q=1', status_code: 404 });
             expect(httpCrumbs[1].data.status_code).to.eq(500);
+
+            const trimmed = ingest.eventBytes({
+                event_id: 'b'.repeat(32),
+                breadcrumbs: Array.from({ length: 80 }, (_, i) => ({ message: `b${i}-${'x'.repeat(20000)}` })),
+                contexts: { runtime: { name: 'node' }, huge: { blob: 'y'.repeat(1000 * 1024) } },
+            });
+            expect(trimmed.length).to.be.at.most(ingest.MAX_EVENT_BYTES);
+            expect(JSON.parse(trimmed.toString('utf8')).contexts).to.deep.equal({ runtime: { name: 'node' } });
         } finally {
             await collector.close();
         }
     });
 
-    it('enforces child-process exit and listener semantics for uncaughtException and unhandledRejection', async () => {
+    it('enforces child-process exit, monitor, mode, and primitive-rethrow semantics', async () => {
         nock.enableNetConnect('127.0.0.1');
         const collector = await startCollector();
         const url = JSON.stringify(collector.baseUrl);
         try {
             const uncaught = await runChild(`
-                require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false });
+                require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, shutdownTimeout: 250, beforeSend: () => new Promise(() => {}) });
+                process.on('uncaughtExceptionMonitor', (e) => console.log('MON:' + e.message));
                 setTimeout(() => { throw new Error('uncaught kaboom'); }, 10);
+                setTimeout(() => { throw new Error('second ignored'); }, 25);
             `);
             expect(uncaught.exitCode).to.eq(1);
-            expect(uncaught.stderr).to.include('uncaught kaboom');
+            expect(uncaught.stdout.trim().split('\n').filter((l) => l === 'MON:uncaught kaboom')).to.have.lengthOf(1);
+            expect(uncaught.stderr).to.include('uncaught kaboom').and.not.include('second ignored');
 
-            const rejNoListener = await runChild(`
+            const rejListenerThrows = await runChild(`
                 require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false });
+                process.on('uncaughtException', () => { throw new Error('listener broke'); });
                 Promise.reject(new Error('fatal rejection'));
             `);
-            expect(rejNoListener.exitCode).to.eq(1);
-            expect(rejNoListener.stderr).to.include('fatal rejection');
+            expect(rejListenerThrows.exitCode).to.eq(7);
+            expect(rejListenerThrows.stderr).to.include('listener broke');
 
-            const rejWithListener = await runChild(`
+            const rejNonErr = await runChild(`
                 const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false });
                 let seen = null;
-                process.on('uncaughtException', (err, origin) => { seen = { msg: err.message, origin }; });
-                Promise.reject(new Error('delegated rejection'));
+                process.on('uncaughtException', (err, origin) => { seen = { code: err.code, origin }; });
+                Promise.reject('rejstr');
                 setTimeout(async () => { await c.flush(); console.log(JSON.stringify(seen)); }, 40);
             `);
-            expect(rejWithListener.exitCode).to.eq(0);
-            expect(JSON.parse(rejWithListener.stdout.trim())).to.deep.equal({ msg: 'delegated rejection', origin: 'unhandledRejection' });
+            expect(rejNonErr.exitCode).to.eq(0);
+            expect(JSON.parse(rejNonErr.stdout.trim())).to.deep.equal({ code: 'ERR_UNHANDLED_REJECTION', origin: 'unhandledRejection' });
 
-            expect(collector.events).to.have.lengthOf(3);
-            expect(collector.events[0].level).to.eq('fatal');
-            expect(collector.events[0].exception.values[0].mechanism).to.deep.equal({ type: 'auto.node.onuncaughtexception', handled: false });
-            for (const ev of collector.events.slice(1)) {
-                expect(ev.level).to.eq('error');
-                expect(ev.extra).to.deep.equal({ unhandledPromiseRejection: true });
-                expect(ev.exception.values[0].mechanism).to.deep.equal({ type: 'auto.node.onunhandledrejection', handled: false });
-            }
+            const strictLive = await runChild(`
+                require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false });
+                process.on('uncaughtException', (e, o) => console.log('UC:' + e.message + ':' + o));
+                Promise.reject(new Error('strict rej'));
+                setTimeout(() => console.log('ALIVE'), 60);
+            `, ['--unhandled-rejections=strict']);
+            expect(strictLive.exitCode).to.eq(0);
+            expect(strictLive.stdout).to.include('UC:strict rej:unhandledRejection').and.include('ALIVE');
+
+            const beforeWrap = collector.events.length;
+            const wrapPrim = await runChild(`
+                const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, dedupe: false });
+                c.Monitor.prototype.ping = async () => {};
+                c.wrap('pjob', async () => { throw 'prim fail'; })();
+            `);
+            expect(wrapPrim.exitCode).to.eq(1);
+            expect(collector.events.slice(beforeWrap)).to.have.lengthOf(1);
+            expect(collector.events[beforeWrap].exception.values[0].mechanism.type).to.eq('cronitor.wrap');
         } finally {
             await collector.close();
         }

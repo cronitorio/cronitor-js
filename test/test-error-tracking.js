@@ -395,8 +395,8 @@ describe('Error Tracking', () => {
                 ['TypeError', 'member one'],
                 ['AggregateError', 'batch failed'],
             ]);
-            expect(events[1].exception.values).to.have.lengthOf(10);
-            expect(events[1].exception.values[9].value).to.eq('contains itself');
+            expect(events[1].exception.values).to.have.lengthOf(6);
+            expect(events[1].exception.values[5].value).to.eq('contains itself');
         });
 
         it('returns null when the error is missing and sends a synthetic exception for a non-Error value', async () => {
@@ -407,11 +407,11 @@ describe('Error Tracking', () => {
             expect(client.captureException({ code: 5 })).to.be.a('string');
             await client.flush();
 
-            expect(events.map((event) => event.exception.values)).to.deep.equal([[{
-                type: 'Error',
-                value: '{"code":5}',
-                mechanism: { type: 'generic', handled: true, synthetic: true },
-            }]]);
+            const ex = events[0].exception.values[0];
+            expect(ex.type).to.eq('Error');
+            expect(ex.value).to.eq('Object captured as exception with keys: code');
+            expect(ex.mechanism).to.deep.equal({ type: 'generic', handled: true, synthetic: true });
+            expect(ex.stacktrace.frames).to.be.an('array').and.not.empty;
         });
 
         it('caps fingerprint, release, environment and exception type', async () => {
@@ -743,10 +743,11 @@ describe('Error Tracking', () => {
             await client.wrap('string-job', () => Promise.reject('disk full'), { rethrow: false })();
             await client.wrap('string-job', () => Promise.reject(), { rethrow: false })();
 
-            expect(events.map((event) => event.exception.values)).to.deep.equal([
+            expect(events.map((event) => event.exception.values.map(({ type, value, mechanism }) => ({ type, value, mechanism })))).to.deep.equal([
                 [{ type: 'Error', value: 'disk full', mechanism: { type: 'cronitor.wrap', handled: false, synthetic: true } }],
                 [{ type: 'Error', value: 'undefined', mechanism: { type: 'cronitor.wrap', handled: false, synthetic: true } }],
             ]);
+            expect(events[0].exception.values[0].stacktrace.frames).to.be.an('array').and.not.empty;
         });
 
         it('respects per-call captureExceptions: false', async () => {
