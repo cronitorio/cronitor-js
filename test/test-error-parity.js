@@ -387,6 +387,7 @@ describe('Error Capture Parity', () => {
                     }), Buffer.alloc(1024));
                     console.assert(true, 'passing');
                     console.assert(false, 'failed check');
+                    console.log([1, [2, [3, [4, [5, [6]]]]]]);
                 } finally {
                     process.stderr.write = origErr;
                     process.stdout.write = origOut;
@@ -409,6 +410,7 @@ describe('Error Capture Parity', () => {
             expect(consoleCrumbs[0].data.arguments[1]).to.include({ name: 'Error', message: 'ECONNRESET' });
             expect(consoleCrumbs[1].message).to.include('[Proxy]').and.include('[Buffer 1024 bytes]');
             expect(consoleCrumbs[2]).to.include({ level: 'error', message: 'Assertion failed: failed check' });
+            expect(consoleCrumbs[3].message).to.eq('1,2,3,4,5,6');
 
             const httpCrumbs = crumbs.filter((b) => b.category === 'http');
             expect(httpCrumbs).to.have.lengthOf(2);
@@ -511,6 +513,41 @@ describe('Error Capture Parity', () => {
             expect(unrelatedEvents.map((e) => e.exception.values[0].mechanism.type)).to.deep.equal([
                 'generic',
                 'auto.node.onunhandledrejection',
+            ]);
+
+            const beforeHandled = collector.events.length;
+            const handledThenUnrelated = await runChild(`
+                const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, dedupe: false });
+                c.Monitor.prototype.ping = async () => {};
+                const job = c.wrap('pjob', async () => { throw 'timeout'; });
+                job().catch(() => {});
+                setTimeout(() => Promise.reject('timeout'), 50);
+            `);
+            expect(handledThenUnrelated.exitCode).to.eq(1);
+            const handledEvents = collector.events.slice(beforeHandled);
+            expect(handledEvents).to.have.lengthOf(2);
+            expect(handledEvents.map((e) => e.exception.values[0].mechanism.type)).to.deep.equal([
+                'cronitor.wrap',
+                'auto.node.onunhandledrejection',
+            ]);
+
+            const beforeNested = collector.events.length;
+            const nested = await runChild(`
+                const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, dedupe: false });
+                c.Monitor.prototype.ping = async () => {};
+                process.on('unhandledRejection', () => {});
+                const inner = c.wrap('inner', async () => { throw 'inner str'; });
+                const outer = c.wrap('outer', async () => { await inner(); });
+                (async () => { await outer(); })();
+                setTimeout(() => Promise.reject('inner str'), 50);
+                setTimeout(() => c.flush(500), 150);
+            `);
+            expect(nested.exitCode).to.eq(0);
+            const nestedEvents = collector.events.slice(beforeNested);
+            expect(nestedEvents).to.have.lengthOf(2);
+            expect(nestedEvents.map((e) => [e.exception.values[0].mechanism.type, e.tags && e.tags['cronitor.monitor']])).to.deep.equal([
+                ['cronitor.wrap', 'inner'],
+                ['auto.node.onunhandledrejection', undefined],
             ]);
         } finally {
             await collector.close();
