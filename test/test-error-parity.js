@@ -80,13 +80,13 @@ describe('Error Capture Parity', () => {
         await client.flush();
 
         const reqClient = Cronitor('api_key', { ingestKey: 'ing_key', ingestUrl: collector.baseUrl, breadcrumbs: { http: false }, dedupe: false });
-        const seenReqs = {};
+        const seenScopes = {};
         const appServer = http.createServer(async (req, res2) => {
             const who = req.url.slice(1);
             reqClient.setUser({ id: who });
             reqClient.setTag('route', who);
             await pause(who === 'A' ? 30 : 5);
-            seenReqs[who] = capture.getActiveScope().request === req;
+            seenScopes[who] = capture.getActiveScope();
             if (who === 'A') reqClient.captureMessage('http-A');
             res2.end('ok');
         });
@@ -111,11 +111,72 @@ describe('Error Capture Parity', () => {
         expect(byMsg.A).to.deep.include({ tags: { base: 'global', flow: 'A' }, user: { id: 'uA' } });
         expect(byMsg.B).to.deep.include({ tags: { base: 'global', flow: 'B' }, user: { id: 'uB' } });
         expect(events.find((e) => !e.message).tags.jobTag).to.eq('inside');
-        expect(seenReqs).to.deep.equal({ A: true, B: true });
+        expect(seenScopes.A).to.not.equal(seenScopes.B);
+        expect(seenScopes.A).to.not.have.property('request');
         expect(collector.events[0]).to.deep.include({ user: { id: 'A' } });
         expect(collector.events[0].tags.route).to.eq('A');
         expect(capture.getActiveScope().tags).to.deep.equal({ base: 'global' });
         expect(capture.getActiveScope().user).to.be.null;
+    });
+
+    it('keeps concurrent HTTP requests with streamed bodies isolated across req/res events', async () => {
+        nock.enableNetConnect('127.0.0.1');
+        const collector = await startCollector();
+        const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+        const client = Cronitor('api_key', { ingestKey: 'ing_key', ingestUrl: collector.baseUrl, breadcrumbs: { http: false }, dedupe: false });
+        const finishUsers = {};
+        const appServer = http.createServer((req, res) => {
+            const who = req.url.slice(1);
+            let raw = '';
+            res.on('finish', () => {
+                const active = capture.getActiveScope();
+                finishUsers[who] = active.user && active.user.id;
+            });
+            req.on('data', (chunk) => {
+                raw += chunk;
+            });
+            req.on('end', async () => {
+                const parsed = JSON.parse(raw);
+                client.setUser({ id: parsed.user });
+                client.setTag('route', who);
+                client.addBreadcrumb({ category: 'req', message: `handling ${who}` });
+                await pause(who === 'A' ? 50 : 10);
+                if (who === 'A') client.captureMessage('body-A');
+                res.end('ok');
+            });
+        });
+        await new Promise((r) => appServer.listen(0, '127.0.0.1', r));
+        try {
+            const port = appServer.address().port;
+            const postDelayed = (who) => new Promise((resolve, reject) => {
+                const payload = JSON.stringify({ user: who });
+                const req = http.request({
+                    host: '127.0.0.1',
+                    port,
+                    path: `/${who}`,
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) },
+                }, (res) => {
+                    res.resume();
+                    res.on('end', resolve);
+                });
+                req.on('error', reject);
+                req.flushHeaders();
+                setTimeout(() => req.end(payload), 20);
+            });
+            await Promise.all([postDelayed('A'), postDelayed('B')]);
+            await client.flush();
+        } finally {
+            await new Promise((r) => appServer.close(r));
+            await collector.close();
+        }
+
+        expect(collector.events).to.have.lengthOf(1);
+        const ev = collector.events[0];
+        expect(ev.user).to.deep.equal({ id: 'A' });
+        expect(ev.tags.route).to.eq('A');
+        expect(ev.breadcrumbs.map((b) => b.message)).to.deep.equal(['handling A']);
+        expect(finishUsers).to.deep.equal({ A: 'A', B: 'B' });
     });
 
     it('matches Sentry frame shape, in_app, 50-frame cap, chain cap, and synthetic non-Error stack', async () => {
