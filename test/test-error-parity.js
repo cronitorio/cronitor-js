@@ -45,8 +45,12 @@ function startCollector() {
 }
 
 function runChild(code, flags = []) {
+    return runNode([...flags, '-e', code]);
+}
+
+function runNode(nodeArgs) {
     return new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, [...flags, '-e', code], { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(process.execPath, nodeArgs, { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
@@ -557,4 +561,19 @@ describe('Error Capture Parity', () => {
             ['auto.node.onunhandledrejection', undefined],
         ]);
     });
+
+    // F2, F3: with @sentry/node or a second copy of the SDK in the process, server.emit gained a
+    // wrapper on every request, until the call stack overflowed after about 1,500 requests.
+    for (const setup of ['rewrapper-first', 'rewrapper-last', 'two-copies']) {
+        it(`wraps server.emit once per server, so the call stack stays as deep after 5,000 requests (${setup})`, async function () {
+            this.timeout(CHILD_PROCESS_TEST_TIMEOUT_MS * 2);
+            const child = await runNode([path.join(__dirname, 'support', 'server-emit-child.js'), setup, '5000']);
+            const result = JSON.parse(child.stdout.trim().split('\n').pop());
+            expect(result.error).to.equal(null);
+            expect(result.requests).to.equal(5000);
+            expect(result.depths['5000']).to.equal(result.depths['10']);
+            expect(result.depths['1000']).to.equal(result.depths['10']);
+            expect(result.leakedTags).to.equal(0);
+        });
+    }
 });
