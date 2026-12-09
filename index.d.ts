@@ -150,6 +150,12 @@ declare namespace Cronitor {
          * Resolves true if drained, false on timeout. Never throws.
          */
         flush(timeoutMs?: number): Promise<boolean>;
+
+        /**
+         * Instrument an Express 4 or 5 app with per-request scope isolation and error capture.
+         * Call once after defining routes and before any custom error handlers.
+         */
+        setupExpressErrorHandler(app: ExpressLikeApp, options?: ExpressErrorHandlerOptions): void;
     }
 
     // Configuration
@@ -234,6 +240,32 @@ declare namespace Cronitor {
         event_id: string;
     }
 
+    interface RequestEventData {
+        method?: string;
+        url?: string;
+        query_string?: string;
+        headers?: Record<string, string>;
+        cookies?: Record<string, string>;
+        data?: string;
+    }
+
+    interface ExpressRequestDataOptions {
+        headers?: boolean;
+        cookies?: boolean;
+        query?: boolean;
+        body?: boolean;
+        ip?: boolean;
+    }
+
+    interface ExpressErrorHandlerOptions {
+        shouldHandleError?: (error: any) => boolean;
+        requestData?: ExpressRequestDataOptions;
+    }
+
+    interface ExpressLikeApp {
+        use: (...args: any[]) => any;
+    }
+
     interface CaptureEvent {
         event_id: string;
         timestamp?: string;
@@ -242,6 +274,8 @@ declare namespace Cronitor {
         server_name?: string;
         release?: string;
         environment?: string;
+        transaction?: string;
+        request?: RequestEventData;
         tags?: Record<string, string>;
         extra?: Record<string, any>;
         user?: User;

@@ -316,6 +316,19 @@ const cronitor = require('cronitor')('cronitor_api_key', {
 const job = cronitor.wrap('import-orders', importOrders, { captureExceptions: false });
 ```
 
+### Express
+
+Call `cronitor.setupExpressErrorHandler(app)` once after your routes and before any custom error handlers to isolate scopes per request, attach filtered request data and route transactions, and capture unhandled route errors (5xx or errors without a status by default):
+
+```javascript
+const express = require('express');
+const cronitor = require('cronitor')({ ingestKey: '<ingest_key>' });
+const app = express();
+app.get('/orders/:orderId', async (req, res) => { throw new Error('order failed'); });
+cronitor.setupExpressErrorHandler(app);
+app.use((err, req, res, next) => res.status(500).json({ error: err.message }));
+```
+
 ### Managing Error Apps and Error Groups
 
 Use `cronitor.ErrorApp` and `cronitor.ErrorGroup` with your REST API key:

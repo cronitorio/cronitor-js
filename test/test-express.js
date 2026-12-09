@@ -1,0 +1,236 @@
+const chai = require('chai');
+const express = require('express');
+const http = require('http');
+const nock = require('nock');
+const zlib = require('zlib');
+const Cronitor = require('../lib/cronitor');
+const capture = require('../lib/capture');
+
+const { expect } = chai;
+
+function decodeEvent(rawBody) {
+    const buf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody, 'hex');
+    return JSON.parse(zlib.gunzipSync(buf).toString('utf8').trim().split('\n')[2]);
+}
+
+function collectEvents(count) {
+    const events = [];
+    nock('https://cronitor.link').post('/e').times(count).reply(200, (_, body) => {
+        events.push(decodeEvent(body));
+        return {};
+    });
+    return events;
+}
+
+function withServer(app, fn) {
+    return new Promise((resolve, reject) => {
+        const server = app.listen(0, '127.0.0.1', () => {
+            Promise.resolve().then(() => fn(server.address().port))
+                .then((val) => server.close(() => resolve(val)), (err) => server.close(() => reject(err)));
+        });
+    });
+}
+
+function send(port, { method = 'GET', path = '/', headers = {}, body = null } = {}) {
+    return new Promise((resolve, reject) => {
+        const payload = body !== null ? Buffer.from(body) : null;
+        const reqHeaders = payload ? Object.assign({ 'content-length': payload.length }, headers) : headers;
+        const req = http.request({ hostname: '127.0.0.1', port, method, path, headers: reqHeaders }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+        });
+        req.on('error', reject);
+        if (payload) req.write(payload);
+        req.end();
+    });
+}
+
+describe('Express integration', () => {
+    beforeEach(() => {
+        capture.resetDefaultScope();
+        capture.resetContextCache();
+        nock.disableNetConnect();
+        nock.enableNetConnect('127.0.0.1');
+    });
+
+    afterEach(() => {
+        capture.resetDefaultScope();
+        nock.cleanAll();
+        nock.enableNetConnect();
+    });
+
+    it('isolates concurrent request scopes, sub-apps, client IP, and trust proxy protocol', async () => {
+        const events = collectEvents(2);
+        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const app = express();
+        app.set('trust proxy', true);
+
+        app.get('/users/:id', async (req, res) => {
+            client.setUser({ id: req.params.id, ip_address: '{{auto}}' });
+            client.setTag('req_user', req.params.id);
+            client.addBreadcrumb({ category: 'auth', message: `loaded ${req.params.id}` });
+            await new Promise((r) => setTimeout(r, 30));
+            client.captureException(new Error('boom-alice'));
+            res.end('ok');
+        });
+
+        const subApp = express();
+        subApp.get('/items/:itemId', async (req, res) => {
+            client.setUser({ id: 'bob' });
+            client.setTag('req_user', 'bob');
+            client.addBreadcrumb({ category: 'sub', message: `item ${req.params.itemId}` });
+            await new Promise((r) => setTimeout(r, 5));
+            client.captureException(new Error('boom-bob'));
+            res.end('ok');
+        });
+        app.use('/x', subApp);
+        client.setupExpressErrorHandler(app);
+
+        await withServer(app, async (port) => {
+            await Promise.all([
+                send(port, { path: '/users/alice', headers: { 'x-forwarded-for': '203.0.113.10, 10.0.0.1', 'x-forwarded-proto': 'https' } }),
+                send(port, { path: '/x/items/99', headers: { 'x-real-ip': '198.51.100.22' } }),
+            ]);
+            await client.flush();
+        });
+
+        const alice = events.find((e) => e.exception.values[0].value === 'boom-alice');
+        const bob = events.find((e) => e.exception.values[0].value === 'boom-bob');
+        expect(alice.user).to.deep.equal({ id: 'alice', ip_address: '203.0.113.10' });
+        expect(alice.tags).to.deep.equal({ req_user: 'alice' });
+        expect(alice.breadcrumbs.map((b) => b.message)).to.deep.equal(['loaded alice']);
+        expect(alice.transaction).to.equal('GET /users/:id');
+        expect(alice.request.url).to.match(/^https:\/\/127\.0\.0\.1:\d+\/users\/alice$/);
+        expect(bob.user).to.deep.equal({ id: 'bob', ip_address: '198.51.100.22' });
+        expect(bob.tags).to.deep.equal({ req_user: 'bob' });
+        expect(bob.breadcrumbs.map((b) => b.message)).to.deep.equal(['item 99']);
+        expect(bob.transaction).to.equal('GET /x/items/:itemId');
+        expect(bob.request.url).to.match(/^http:\/\/127\.0\.0\.1:\d+\/x\/items\/99$/);
+        expect(capture.getActiveScope().user).to.be.null;
+    });
+
+    it('captures sync throws and async rejections with route templates while running app error handlers', async () => {
+        const events = collectEvents(3);
+        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const app = express();
+        const handledByApp = [];
+
+        const orders = express.Router();
+        orders.post('/:orderId/checkout', () => { throw new Error('sync boom'); });
+        app.use('/orders', orders);
+        app.get('/async/:id', async () => { await Promise.resolve(); throw new Error('async boom'); });
+        app.get('/already-sent', () => { const err = new Error('once'); client.captureException(err); throw err; });
+
+        client.setupExpressErrorHandler(app);
+        client.setupExpressErrorHandler(app);
+        app.use((err, _req, res, _next) => { handledByApp.push(err.message); res.status(500).end(err.message); });
+
+        await withServer(app, async (port) => {
+            expect((await send(port, { method: 'POST', path: '/orders/ord_42/checkout' })).status).to.equal(500);
+            expect((await send(port, { path: '/async/7' })).status).to.equal(500);
+            expect((await send(port, { path: '/already-sent' })).status).to.equal(500);
+            await client.flush();
+        });
+
+        expect(handledByApp).to.deep.equal(['sync boom', 'async boom', 'once']);
+        expect(events).to.have.lengthOf(3);
+        const syncEv = events.find((e) => e.exception.values[0].value === 'sync boom');
+        const asyncEv = events.find((e) => e.exception.values[0].value === 'async boom');
+        for (const ev of [syncEv, asyncEv]) {
+            expect(ev.level).to.equal('error');
+            expect(ev.exception.values[0].mechanism).to.deep.equal({ type: 'auto.http.express', handled: false });
+            expect(ev.request).to.not.have.property('env');
+        }
+        expect(syncEv.transaction).to.equal('POST /orders/:orderId/checkout');
+        expect(asyncEv.transaction).to.equal('GET /async/:id');
+    });
+
+    it('filters sensitive headers, cookies, query params, and nested body fields and truncates large bodies', async () => {
+        const events = collectEvents(2);
+        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const app = express();
+        app.use(express.json({ limit: '50kb' }));
+
+        let seenBodyPassword;
+        app.post('/login', (req) => { seenBodyPassword = req.body.password; throw new Error('login failed'); });
+        app.post('/large', () => { throw new Error('large failed'); });
+        client.setupExpressErrorHandler(app);
+        app.use((err, _req, res, _next) => res.status(500).end(err.message));
+
+        await withServer(app, async (port) => {
+            await send(port, {
+                method: 'POST',
+                path: '/login?author=ada&passage=ok&tokenizer=bpe&token=t123&user_password=pw1&api-key=k1',
+                headers: {
+                    'content-type': 'application/json', 'authorization': 'Bearer secret',
+                    'x-api-key': 'ak_live', 'x-session-id': 'sess_1', 'x-author': 'ada',
+                    'cookie': 'theme=dark; session_id=s1; connect.sid=s2; csrf_token=c3',
+                },
+                body: JSON.stringify({
+                    email: 'ada@example.com', password: 'hunter2', author: 'ada',
+                    nested: { card_number: '4111', accessToken: 'at_1', passage: 'keep' },
+                }),
+            });
+            await send(port, {
+                method: 'POST', path: '/large', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ password: 'secret', blob: 'x'.repeat(15000) }),
+            });
+            await client.flush();
+        });
+
+        expect(seenBodyPassword).to.equal('hunter2');
+        const ev = events.find((e) => e.exception.values[0].value === 'login failed');
+        expect(ev.request.headers).to.include({
+            authorization: '[Filtered]', 'x-api-key': '[Filtered]', 'x-session-id': '[Filtered]',
+            cookie: '[Filtered]', 'x-author': 'ada',
+        });
+        expect(ev.request.cookies).to.deep.equal({
+            theme: 'dark', session_id: '[Filtered]', 'connect.sid': '[Filtered]', csrf_token: '[Filtered]',
+        });
+        expect(ev.request.query_string).to.equal('author=ada&passage=ok&tokenizer=bpe&token=[Filtered]&user_password=[Filtered]&api-key=[Filtered]');
+        expect(ev.request.url).to.include(ev.request.query_string);
+        expect(JSON.parse(ev.request.data)).to.deep.equal({
+            email: 'ada@example.com', password: '[Filtered]', author: 'ada',
+            nested: { card_number: '[Filtered]', accessToken: '[Filtered]', passage: 'keep' },
+        });
+        const largeEv = events.find((e) => e.exception.values[0].value === 'large failed');
+        expect(Buffer.byteLength(largeEv.request.data, 'utf8')).to.be.at.most(10240);
+        expect(largeEv.request.data.endsWith('...')).to.equal(true);
+        expect(largeEv.request.data).to.include('"password":"[Filtered]"');
+    });
+
+    it('skips 4xx by default, supports shouldHandleError/requestData, and is a no-op without ingestKey', async () => {
+        const untouched = express();
+        const origHandle = untouched.handle;
+        Cronitor('api_only').setupExpressErrorHandler(untouched);
+        expect(untouched.handle).to.equal(origHandle);
+
+        const events = collectEvents(2);
+        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const app = express();
+        app.get('/e404', (_req, _res, next) => next(Object.assign(new Error('nope'), { status: 404 })));
+        app.get('/e400', (_req, _res, next) => next(Object.assign(new Error('bad'), { statusCode: 400 })));
+        app.get('/e503', (_req, _res, next) => next(Object.assign(new Error('down'), { output: { statusCode: 503 } })));
+        client.setupExpressErrorHandler(app, { requestData: { headers: false, cookies: false, query: false, body: false, ip: false } });
+        app.use((err, _req, res, _next) => res.status(err.status || err.statusCode || 500).end(err.message));
+
+        const customApp = express();
+        customApp.get('/e422', (_req, _res, next) => next(Object.assign(new Error('unproc'), { status_code: 422 })));
+        client.setupExpressErrorHandler(customApp, { shouldHandleError: (err) => err.status_code === 422 });
+        customApp.use((err, _req, res, _next) => res.status(422).end(err.message));
+
+        await withServer(app, async (port) => {
+            await send(port, { path: '/e404' });
+            await send(port, { path: '/e400' });
+            await send(port, { path: '/e503?a=1', headers: { cookie: 'a=b', 'x-forwarded-for': '1.2.3.4' } });
+        });
+        await withServer(customApp, async (port) => { await send(port, { path: '/e422' }); });
+        await client.flush();
+
+        expect(events.map((e) => e.exception.values[0].value)).to.deep.equal(['down', 'unproc']);
+        expect(events[0].request).to.not.have.any.keys('headers', 'cookies', 'query_string', 'data');
+        expect(events[0].request.url).to.not.include('?');
+        expect(events[0].user).to.equal(undefined);
+    });
+});

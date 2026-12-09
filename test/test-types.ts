@@ -209,6 +209,23 @@ void monMsgId;
     void drained;
 })();
 
+// Test: Express error handler setup
+const expressLikeApp = {
+    use: (..._args: any[]) => expressLikeApp,
+    handle: (_req: any, _res: any, _next?: any) => {},
+};
+cronitorWithConfig.setupExpressErrorHandler(expressLikeApp);
+cronitorWithConfig.setupExpressErrorHandler(expressLikeApp, {
+    shouldHandleError: (err) => !err?.status || err.status >= 500,
+    requestData: {
+        headers: true,
+        cookies: true,
+        query: true,
+        body: true,
+        ip: false,
+    },
+});
+
 // Test: ErrorApp & ErrorGroup REST API
 (async () => {
     const app: Cronitor.ErrorApp = await cronitor.ErrorApp.create({ name: 'Billing API' });
