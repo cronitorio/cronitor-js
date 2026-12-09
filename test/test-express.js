@@ -200,14 +200,16 @@ describe('Express integration', () => {
     });
 
     it('filters sensitive headers, cookies, query params, and nested body fields and bounds body serialization', async () => {
-        const events = collectEvents(4);
+        const events = collectEvents(5);
         const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
         const app = express();
         app.use(express.json({ limit: '50kb' }));
+        app.use(express.urlencoded({ extended: false }));
         app.use(express.text({ limit: '2mb' }));
 
         let seenBodyPassword;
         app.post('/login', (req) => { seenBodyPassword = req.body.password; throw new Error('login failed'); });
+        app.post('/form', () => { throw new Error('form failed'); });
         app.post('/large', () => { throw new Error('large failed'); });
         app.post('/oversize', () => { throw new Error('oversize failed'); });
         app.post('/longkey', () => { throw new Error('longkey failed'); });
@@ -219,6 +221,12 @@ describe('Express integration', () => {
             longKeyChildren[`k${i}`] = 0;
         }
         const longKeyBody = JSON.stringify({ ['A'.repeat(6800)]: longKeyChildren });
+        const longFormKeys = [
+            ['registration[company_profile_attributes][primary_contact_attributes][user_account_attributes][login_details_attributes][current][password]', 'hunter2'],
+            ['checkout[order_attributes][billing_profile_attributes][shipping_address_attributes][0][payment_methods_attributes][0][stored][card][number]', '4111111111111111'],
+            ['user[organization_memberships_attributes][0][organization_attributes][billing_contact_attributes][primary_user_attributes][api_key]', 'sk_live_abc'],
+        ];
+        const longFormQs = longFormKeys.map(([k, v]) => `${encodeURIComponent(k)}=${v}`).join('&');
         let longKeyMs = 0;
 
         await withServer(app, async (port) => {
@@ -236,13 +244,23 @@ describe('Express integration', () => {
                     newpassword: 'np', password_confirmation: 'np', author: 'ada',
                     credit_card: '4111111111111111', pan: '4111111111111111', pin: '1234', cvv2: '999',
                     social_security_number: '123-45-6789', shipping: 'express', company: 'acme',
+                    keyword: 'red shoes', sort_key: 'name', lesson_id: 7, identity_provider: 'google',
+                    association: 'acme', processor: 'intel',
                     max_tokens: 256, is_private: true, authorized: false, authenticated: true, sessions: 3,
-                    credit: { card_holder: 'Ann' },
-                    card: { number: '4242424242424242', exp: '12/30', cvc: '123', details: { number: '4242424242424242' } },
+                    credit: { card_holder: 'Ann', exp: 1200 },
+                    card: { number: '4242424242424242', no: '5555555555554444', exp: '12/30', cvc: '123', details: { number: '4242424242424242' } },
+                    cc: { number: '4111111111111111', num: '4242424242424242' },
+                    social: { security_number: '123-45-6789' },
                     cards: [{ number: '4111111111111111' }],
-                    source: { number: '4000000000000002', cvc: '1' },
+                    source: { number: '4000000000000002', cvc: '1', pull_request: { number: 42 } },
+                    payment: { invoice: { number: 'INV-2024-001' }, items: [{ sku: 'A', num: 3 }] },
                     nested: { card_number: '4111', accessToken: 'at_1', passage: 'keep' },
                 }),
+            });
+            await send(port, {
+                method: 'POST', path: `/form?${longFormQs}`,
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: longFormQs,
             });
             await send(port, {
                 method: 'POST', path: '/large', headers: { 'content-type': 'application/json' },
@@ -285,13 +303,23 @@ describe('Express integration', () => {
             newpassword: '[Filtered]', password_confirmation: '[Filtered]', author: 'ada',
             credit_card: '[Filtered]', pan: '[Filtered]', pin: '[Filtered]', cvv2: '[Filtered]',
             social_security_number: '[Filtered]', shipping: 'express', company: 'acme',
+            keyword: 'red shoes', sort_key: 'name', lesson_id: 7, identity_provider: 'google',
+            association: 'acme', processor: 'intel',
             max_tokens: 256, is_private: true, authorized: false, authenticated: true, sessions: 3,
-            credit: { card_holder: 'Ann' },
-            card: { number: '[Filtered]', exp: '[Filtered]', cvc: '[Filtered]', details: { number: '[Filtered]' } },
+            credit: { card_holder: 'Ann', exp: 1200 },
+            card: { number: '[Filtered]', no: '[Filtered]', exp: '[Filtered]', cvc: '[Filtered]', details: { number: '[Filtered]' } },
+            cc: { number: '[Filtered]', num: '[Filtered]' },
+            social: { security_number: '[Filtered]' },
             cards: [{ number: '[Filtered]' }],
-            source: { number: '[Filtered]', cvc: '[Filtered]' },
+            source: { number: '[Filtered]', cvc: '[Filtered]', pull_request: { number: 42 } },
+            payment: { invoice: { number: 'INV-2024-001' }, items: [{ sku: 'A', num: 3 }] },
             nested: { card_number: '[Filtered]', accessToken: '[Filtered]', passage: 'keep' },
         });
+        const formEv = events.find((e) => e.exception.values[0].value === 'form failed');
+        expect(decodeURIComponent(formEv.request.query_string).split('&').map((p) => p.split('=').pop()))
+            .to.deep.equal(['[Filtered]', '[Filtered]', '[Filtered]']);
+        expect(Object.values(JSON.parse(formEv.request.data)))
+            .to.deep.equal(['[Filtered]', '[Filtered]', '[Filtered]']);
         const largeEv = events.find((e) => e.exception.values[0].value === 'large failed');
         expect(Buffer.byteLength(largeEv.request.data, 'utf8')).to.be.at.most(10240);
         expect(largeEv.request.data.endsWith('...')).to.equal(true);
