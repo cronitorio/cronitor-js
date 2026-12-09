@@ -179,16 +179,75 @@ describe('Error Capture Parity', () => {
         expect(finishUsers).to.deep.equal({ A: 'A', B: 'B' });
     });
 
+    it('inherits listen-time scope on HTTP requests without leaking across keep-alive requests', async () => {
+        nock.enableNetConnect('127.0.0.1');
+        const collector = await startCollector();
+        const client = Cronitor('api_key', { ingestKey: 'ing_key', ingestUrl: collector.baseUrl, breadcrumbs: { http: false }, dedupe: false });
+        let reqHasEnumEmit = false;
+        let resHasEnumEmit = false;
+        let appServer;
+        const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+        try {
+            await new Promise((resolve) => {
+                client.withScope((s) => {
+                    s.setTag('service', 'api');
+                    s.setContext('svc', { tier: 'edge' });
+                    appServer = http.createServer((req, res) => {
+                        reqHasEnumEmit = reqHasEnumEmit || Object.keys(req).includes('emit');
+                        resHasEnumEmit = resHasEnumEmit || Object.keys(res).includes('emit');
+                        const route = req.url;
+                        client.setTag('route', route);
+                        if (route === '/first') {
+                            client.setUser({ id: 'u1' });
+                        }
+                        client.captureMessage(`req:${route}`);
+                        res.end('ok');
+                    });
+                    appServer.listen(0, '127.0.0.1', resolve);
+                });
+            });
+            const port = appServer.address().port;
+            const get = (p) => new Promise((resolve, reject) => {
+                const q = http.request({ host: '127.0.0.1', port, path: p, agent }, (res) => {
+                    res.resume();
+                    res.on('end', resolve);
+                });
+                q.on('error', reject);
+                q.end();
+            });
+            await get('/first');
+            await get('/second');
+            await client.flush();
+        } finally {
+            agent.destroy();
+            if (appServer) await new Promise((r) => appServer.close(r));
+            await collector.close();
+        }
+
+        expect(reqHasEnumEmit).to.be.false;
+        expect(resHasEnumEmit).to.be.false;
+        expect(collector.events).to.have.lengthOf(2);
+        expect(collector.events[0].tags).to.deep.equal({ service: 'api', route: '/first' });
+        expect(collector.events[0].user).to.deep.equal({ id: 'u1' });
+        expect(collector.events[0].contexts.svc).to.deep.equal({ tier: 'edge' });
+        expect(collector.events[1].tags).to.deep.equal({ service: 'api', route: '/second' });
+        expect(collector.events[1]).to.not.have.property('user');
+        expect(collector.events[1].contexts.svc).to.deep.equal({ tier: 'edge' });
+    });
+
     it('matches Sentry frame shape, in_app, 50-frame cap, chain cap, and synthetic non-Error stack', async () => {
         expect(capture.deriveModule('/app/src/orders/checkout.js', '/app')).to.eq('src.orders:checkout');
         expect(capture.deriveModule('/app/node_modules/lodash/fp/add.mjs', '/app')).to.eq('lodash.fp:add');
         expect(capture.deriveModule('node:internal/modules/cjs/loader', '/app')).to.eq('loader');
 
         const sdkFile = path.join(__dirname, '..', 'lib', 'capture.js');
+        const scopeFile = path.join(__dirname, '..', 'lib', 'scope.js');
         const parsed = capture.parseStack([
             'TypeError: boom', `    at ${sdkFile}:12:5`,
             '    at new <anonymous> (/app/app-code.js:2:50)',
             '    at tpl (views/index.ejs:1:2)',
+            '    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:66:14)',
+            `    at IncomingMessage.scopedEmit [as emit] (${scopeFile}:274:33)`,
             '    at eval (eval at run (/app/app-code.js:3:1), <anonymous>:1:1)',
             '    at Array.reduce (<anonymous>)',
             '    at Object.<anonymous> (/app/scenarios.cjs:25:1)',
@@ -419,6 +478,40 @@ describe('Error Capture Parity', () => {
             expect(wrapPrim.exitCode).to.eq(1);
             expect(collector.events.slice(beforeWrap)).to.have.lengthOf(1);
             expect(collector.events[beforeWrap].exception.values[0].mechanism.type).to.eq('cronitor.wrap');
+        } finally {
+            await collector.close();
+        }
+    });
+
+    it('dedupes awaited wrap() primitive rejections without suppressing unrelated captures', async () => {
+        nock.enableNetConnect('127.0.0.1');
+        const collector = await startCollector();
+        const url = JSON.stringify(collector.baseUrl);
+        try {
+            const beforeAwaited = collector.events.length;
+            const awaited = await runChild(`
+                const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, dedupe: false });
+                c.Monitor.prototype.ping = async () => {};
+                const job = c.wrap('pjob', async () => { throw 'prim fail'; });
+                (async function main() { await job(); })();
+            `);
+            expect(awaited.exitCode).to.eq(1);
+            expect(collector.events.slice(beforeAwaited)).to.have.lengthOf(1);
+            expect(collector.events[beforeAwaited].exception.values[0].mechanism.type).to.eq('cronitor.wrap');
+
+            const beforeUnrelated = collector.events.length;
+            const unrelated = await runChild(`
+                const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, dedupe: false });
+                c.captureException('timeout');
+                setTimeout(() => Promise.reject('timeout'), 50);
+            `);
+            expect(unrelated.exitCode).to.eq(1);
+            const unrelatedEvents = collector.events.slice(beforeUnrelated);
+            expect(unrelatedEvents).to.have.lengthOf(2);
+            expect(unrelatedEvents.map((e) => e.exception.values[0].mechanism.type)).to.deep.equal([
+                'generic',
+                'auto.node.onunhandledrejection',
+            ]);
         } finally {
             await collector.close();
         }
