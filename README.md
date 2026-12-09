@@ -279,6 +279,8 @@ await cronitor.withScope(async () => {
 });
 ```
 
+The scope belongs to the process (and to the `withScope` block, wrapped job or incoming request it was set in), not to one client. In a process with more than one client, the user, tags, contexts and breadcrumbs set through one client are also on the events of the others. Uncaught exceptions and unhandled rejections are sent by every client that has the matching option (`captureUncaughtExceptions`, `captureUnhandledRejections`) on, and a console or HTTP breadcrumb passes through the `beforeBreadcrumb` of every client that records that kind of breadcrumb: it is dropped when one of them returns `null`.
+
 Call `await cronitor.flush(2000)` to wait for in-flight envelopes to settle (for example at the end of a serverless handler). `flush()` resolves to `true` if drained and `false` on timeout, and never throws. At most 64 events are sent at the same time; an event captured while 64 are waiting for a response is dropped, the capture call returns `null`, and a warning is logged. When an event cannot be sent (a connection error, a timeout, or a response that is not a success), one warning is logged with `console.warn`; later failures are silent until an event is sent successfully.
 
 ### Exceptions inside `cronitor.wrap`

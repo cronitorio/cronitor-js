@@ -577,6 +577,37 @@ describe('Error Capture Parity', () => {
         });
     }
 
+    // F10: process-level events and automatic breadcrumbs followed the client created last.
+    it('applies each client\'s own process-handler and breadcrumb options when a process has two clients', async function () {
+        this.timeout(CHILD_PROCESS_TEST_TIMEOUT_MS);
+        nock.enableNetConnect('127.0.0.1');
+        const [optedIn, optedOut] = await Promise.all([startCollector(), startCollector()]);
+        try {
+            const child = await runChild(`
+                const Cronitor = require('./lib/cronitor');
+                const optedIn = Cronitor({ ingestKey: 'ing_key_a', ingestUrl: ${JSON.stringify(optedIn.baseUrl)}, dedupe: false,
+                    beforeBreadcrumb: (crumb) => (String(crumb.message).includes('secret') ? null : crumb) });
+                const optedOut = Cronitor({ ingestKey: 'ing_key_b', ingestUrl: ${JSON.stringify(optedOut.baseUrl)}, dedupe: false,
+                    captureUnhandledRejections: false, captureUncaughtExceptions: false });
+                process.on('unhandledRejection', () => {});
+                console.log('secret line');
+                console.log('plain line');
+                Promise.reject(new Error('rejected'));
+                setTimeout(async () => {
+                    optedIn.captureException(new Error('through opted-in'));
+                    optedOut.captureException(new Error('through opted-out'));
+                    await Promise.all([optedIn.flush(), optedOut.flush()]);
+                }, 50);
+            `);
+            expect(child.exitCode).to.equal(0);
+            const summary = (events) => events.map((e) => [e.exception.values[0].value, (e.breadcrumbs || []).map((c) => c.message)]);
+            expect(summary(optedIn.events)).to.deep.equal([['rejected', ['plain line']], ['through opted-in', ['plain line']]]);
+            expect(summary(optedOut.events)).to.deep.equal([['through opted-out', ['plain line']]]);
+        } finally {
+            await Promise.all([optedIn.close(), optedOut.close()]);
+        }
+    });
+
     // F5: Node removes a once listener before it calls it. A handler that looks for other listeners
     // only when its own turn comes no longer sees the once listener that just handled the error.
     describe('a program with its own uncaughtException or unhandledRejection listener', () => {
