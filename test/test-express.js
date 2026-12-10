@@ -789,5 +789,41 @@ describe('Express integration', () => {
                 expectNoPii(event);
             }
         });
+
+        it('keeps the scope of the request in listeners of request and response events', async () => {
+            const events = collectEvents(2);
+            const client = messageClient();
+            const app = express();
+            app.post('/uploads/:id', (req, res) => {
+                client.setTag('upload', req.params.id);
+                client.addBreadcrumb({ category: 'upload', message: `receiving ${req.params.id}` });
+                let size = 0;
+                req.on('data', (chunk) => { size += chunk.length; });
+                req.on('end', () => {
+                    client.captureMessage('upload is large', { level: 'warning' });
+                    res.status(201).end(String(size));
+                });
+                res.on('finish', () => { client.captureMessage('upload was answered', { level: 'warning' }); });
+            });
+            client.setupExpressErrorHandler(app);
+
+            await withServer(app, async (port) => {
+                const response = await send(port, { method: 'POST', path: '/uploads/u1', headers: PII_HEADERS, body: 'x'.repeat(2000) });
+                expect(response).to.deep.equal({ status: 201, body: '2000' });
+                await client.flush();
+            });
+
+            expect(events.map((e) => e.message.formatted)).to.deep.equal(['upload is large', 'upload was answered']);
+            for (const event of events) {
+                expectWarningMessage(event, event.message.formatted);
+                expect(event.tags).to.deep.equal({ upload: 'u1' });
+                expect(event.breadcrumbs.map((b) => b.message)).to.deep.equal(['receiving u1']);
+            }
+            // The request is still open when its body ends.
+            expect(events[0].transaction).to.equal('POST /uploads/:id');
+            expect(events[0].request.method).to.equal('POST');
+            expect(events[0].request.url).to.match(/^http:\/\/127\.0\.0\.1:\d+\/uploads\/u1$/);
+            expectNoPii(events[0]);
+        });
     });
 });
