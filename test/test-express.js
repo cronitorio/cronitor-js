@@ -2,7 +2,10 @@ const chai = require('chai');
 const express = require('express');
 const http = require('http');
 const nock = require('nock');
+const path = require('path');
+const util = require('util');
 const zlib = require('zlib');
+const execFile = util.promisify(require('child_process').execFile);
 const Cronitor = require('../lib/cronitor');
 const capture = require('../lib/capture');
 const expressIntegration = require('../lib/express');
@@ -487,6 +490,26 @@ describe('Express integration', () => {
             const refused = await failingRequest({}, { requestData: { ip: false } }, { id: 'u1', ip_address: '{{auto}}' });
             expect(refused.user.ip_address).to.equal('{{auto}}');
         });
+    });
+
+    it('lets go of a request when its response ended, also when a timer started in it lives on', async function () {
+        this.timeout(15000);
+        const { stdout } = await execFile(
+            process.execPath,
+            ['--expose-gc', path.join(__dirname, 'support', 'express-retention-child.js')],
+        );
+        const { reachable, events } = JSON.parse(stdout);
+
+        // 'second' started no timer. 'aborted' never got a response: its client closed the connection.
+        expect(reachable).to.deep.equal({ first: false, second: false, aborted: false });
+
+        // The interval that the first request started reports an error after that request is over.
+        expect(events).to.have.lengthOf(1);
+        expect(events[0].exception.values[0].value).to.equal('cache refresh failed');
+        expect(events[0]).to.not.have.property('request');
+        expect(events[0]).to.not.have.property('transaction');
+        expect(events[0]).to.not.have.property('user');
+        expect(JSON.stringify(events[0])).to.not.include('first@example.com');
     });
 
     it('skips 4xx by default, supports shouldHandleError/requestData, and is a no-op without ingestKey', async () => {

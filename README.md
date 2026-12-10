@@ -349,6 +349,8 @@ cronitor.setupExpressErrorHandler(app, {
 });
 ```
 
+The request data is on events that are captured while the request is open. When the response has finished or the client has closed the connection, Cronitor lets go of the request: an error that a timer started inside the request reports later has no request data and no `transaction`. An error that Express passes to the error handler always has the data of its request.
+
 Express 4 and 5 are supported. Express 5 passes the rejection of an `async` handler, as in the example, to the error handlers. Express 4 does not: there the rejection is unhandled, Cronitor reports it with the request data, and Node ends the process as it does without Cronitor. On Express 4, catch the error in the handler and call `next(err)`.
 
 ### Managing Error Apps and Error Groups
