@@ -634,4 +634,160 @@ describe('Express integration', () => {
         expect(events[0].request.url).to.not.include('?');
         expect(events[0].user).to.equal(undefined);
     });
+
+    describe('captureMessage inside a request', () => {
+        const PII_HEADERS = { cookie: 'theme=dark; session_id=s3cr3t', 'x-forwarded-for': '203.0.113.10' };
+
+        // With attachStacktrace off, a message event has no exception entry at all.
+        function messageClient() {
+            return Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false, attachStacktrace: false });
+        }
+
+        function expectWarningMessage(event, text) {
+            expect(event.message).to.deep.equal({ formatted: text });
+            expect(event.level).to.equal('warning');
+            expect(event).to.not.have.property('exception');
+            expect(JSON.stringify(event)).to.not.include('"handled":false');
+        }
+
+        function expectNoPii(event) {
+            expect(event.request).to.not.have.property('cookies');
+            expect(event.request.headers).to.not.have.property('cookie');
+            expect(event.request.headers).to.not.have.property('x-forwarded-for');
+            expect(event).to.not.have.property('user');
+            expect(JSON.stringify(event)).to.not.include('s3cr3t');
+            expect(JSON.stringify(event)).to.not.include('203.0.113.10');
+        }
+
+        it('puts the request, the tag and the breadcrumb of a 2xx request on the message, and none of it on the next request', async () => {
+            const events = collectEvents(2);
+            const client = messageClient();
+            const app = express();
+            app.use(express.json());
+            app.post('/orders', (req, res) => {
+                client.setTag('order', req.body.id);
+                client.addBreadcrumb({ category: 'cart', message: `priced ${req.body.id}` });
+                client.captureMessage('stock is low', { level: 'warning' });
+                res.status(201).json({ id: req.body.id });
+            });
+            app.get('/health', (_req, res) => {
+                client.captureMessage('health was checked', { level: 'warning' });
+                res.end('ok');
+            });
+            client.setupExpressErrorHandler(app);
+
+            await withServer(app, async (port) => {
+                const created = await send(port, {
+                    method: 'POST',
+                    path: '/orders?plan=pro&token=t0k',
+                    headers: Object.assign({ 'content-type': 'application/json', 'user-agent': 'smoke/1.0', authorization: 'Bearer abc' }, PII_HEADERS),
+                    body: JSON.stringify({ id: 'ord_1', password: 'hunter2' }),
+                });
+                expect(created.status).to.equal(201);
+                await client.flush();
+                expect(events).to.have.lengthOf(1);
+
+                expect((await send(port, { path: '/health' })).status).to.equal(200);
+                await client.flush();
+            });
+
+            expect(events).to.have.lengthOf(2);
+            const [first, second] = events;
+            expectWarningMessage(first, 'stock is low');
+            expect(first.transaction).to.equal('POST /orders');
+            expect(first.request.method).to.equal('POST');
+            expect(first.request.url).to.match(/^http:\/\/127\.0\.0\.1:\d+\/orders\?plan=pro&token=\[Filtered\]$/);
+            expect(first.request.query_string).to.equal('plan=pro&token=[Filtered]');
+            expect(first.request.headers['user-agent']).to.equal('smoke/1.0');
+            expect(first.request.headers.authorization).to.equal('[Filtered]');
+            expect(JSON.parse(first.request.data)).to.deep.equal({ id: 'ord_1', password: '[Filtered]' });
+            expect(first.tags).to.deep.equal({ order: 'ord_1' });
+            expect(first.breadcrumbs.map((b) => `${b.category}: ${b.message}`)).to.deep.equal(['cart: priced ord_1']);
+            expectNoPii(first);
+
+            expectWarningMessage(second, 'health was checked');
+            expect(second.transaction).to.equal('GET /health');
+            expect(second.request.url).to.match(/^http:\/\/127\.0\.0\.1:\d+\/health$/);
+            expect(second).to.not.have.property('tags');
+            expect(second).to.not.have.property('breadcrumbs');
+            expect(capture.getActiveScope().tags).to.deep.equal({});
+        });
+
+        it('names the route pattern of a mounted router in the transaction of the message', async () => {
+            const events = collectEvents(1);
+            const client = messageClient();
+            const app = express();
+            const orders = express.Router({ mergeParams: true });
+            orders.get('/:orderId/status', (req, res) => {
+                client.setTag('org', req.params.orgId);
+                client.addBreadcrumb({ category: 'orders', message: `looked up ${req.params.orderId}` });
+                client.captureMessage('order is late', { level: 'warning' });
+                res.json({ late: true });
+            });
+            app.use('/orgs/:orgId/orders', orders);
+            client.setupExpressErrorHandler(app);
+
+            await withServer(app, async (port) => {
+                const response = await send(port, { path: '/orgs/acme/orders/ord_42/status?page=2', headers: PII_HEADERS });
+                expect(response.status).to.equal(200);
+                await client.flush();
+            });
+
+            expect(events).to.have.lengthOf(1);
+            expectWarningMessage(events[0], 'order is late');
+            expect(events[0].transaction).to.equal('GET /orgs/:orgId/orders/:orderId/status');
+            expect(events[0].request.method).to.equal('GET');
+            expect(events[0].request.url).to.match(/^http:\/\/127\.0\.0\.1:\d+\/orgs\/acme\/orders\/ord_42\/status\?page=2$/);
+            expect(events[0].tags).to.deep.equal({ org: 'acme' });
+            expect(events[0].breadcrumbs.map((b) => b.message)).to.deep.equal(['looked up ord_42']);
+            expectNoPii(events[0]);
+        });
+
+        it('keeps two concurrent requests apart on messages captured after an await', async () => {
+            const events = collectEvents(2);
+            const client = messageClient();
+            const app = express();
+
+            // 'stock' goes on when 'sales' has started. 'sales' goes on when 'stock' has sent its message.
+            let salesStarted;
+            let stockSent;
+            const proceed = {
+                stock: new Promise((resolve) => { salesStarted = resolve; }),
+                sales: new Promise((resolve) => { stockSent = resolve; }),
+            };
+            app.get('/reports/:name', async (req, res) => {
+                const { name } = req.params;
+                client.setTag('report', name);
+                client.addBreadcrumb({ category: 'report', message: `started ${name}` });
+                if (name === 'sales') salesStarted();
+                await proceed[name];
+                client.captureMessage(`${name} report is slow`, { level: 'warning' });
+                if (name === 'stock') stockSent();
+                res.end('ok');
+            });
+            client.setupExpressErrorHandler(app);
+
+            await withServer(app, async (port) => {
+                const responses = await Promise.all(['sales', 'stock'].map((name) => send(port, {
+                    path: `/reports/${name}`,
+                    headers: Object.assign({ 'x-request-id': `req-${name}` }, PII_HEADERS),
+                })));
+                expect(responses.map((r) => r.status)).to.deep.equal([200, 200]);
+                await client.flush();
+            });
+
+            expect(events.map((e) => e.message.formatted)).to.deep.equal(['stock report is slow', 'sales report is slow']);
+            for (const event of events) {
+                const name = event.message.formatted.split(' ')[0];
+                expectWarningMessage(event, `${name} report is slow`);
+                expect(event.transaction).to.equal('GET /reports/:name');
+                expect(event.request.method).to.equal('GET');
+                expect(event.request.url).to.match(new RegExp(`^http://127\\.0\\.0\\.1:\\d+/reports/${name}$`));
+                expect(event.request.headers['x-request-id']).to.equal(`req-${name}`);
+                expect(event.tags).to.deep.equal({ report: name });
+                expect(event.breadcrumbs.map((b) => b.message)).to.deep.equal([`started ${name}`]);
+                expectNoPii(event);
+            }
+        });
+    });
 });
