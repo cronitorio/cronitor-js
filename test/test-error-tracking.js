@@ -1300,8 +1300,10 @@ describe('Error Tracking', () => {
         it('pings with the ingest key when there is no API key, and with the API key when there is one', async () => {
             nock.enableNetConnect('127.0.0.1');
             const requests = [];
+            const pingAuth = [];
             const server = http.createServer((req, res) => {
                 requests.push(`${req.method} ${req.url.split('?')[0]}`);
+                if (req.method === 'GET') pingAuth.push(req.headers.authorization);
                 req.resume();
                 req.on('end', () => res.end('{}'));
             });
@@ -1311,6 +1313,7 @@ describe('Error Tracking', () => {
                 const failing = Cronitor(options).wrap('canary-job', () => { throw new Error('failed'); }, { rethrow: false });
                 await failing();
                 expect(requests.sort()).to.deep.equal(['GET /ping/ing_ABC123/canary-job', 'GET /ping/ing_ABC123/canary-job', 'POST /e']);
+                expect(pingAuth).to.deep.equal(Array(2).fill(`Basic ${Buffer.from('ing_ABC123:').toString('base64')}`));
 
                 requests.length = 0;
                 expect(await new (Cronitor('api_key', options).Monitor)('canary-job').ping({ state: 'run' })).to.equal(true);
