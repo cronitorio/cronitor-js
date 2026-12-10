@@ -441,6 +441,56 @@ describe('Error Tracking', () => {
             expect(JSON.stringify(withError).length).to.be.below(100 * 1024);
         });
 
+        // The server puts an event in a queue message of at most 240 KiB and stores at most 256 KiB;
+        // what does not fit is stripped or dropped there without a trace.
+        it('trims an event to 200 KB of JSON, in the order source context, breadcrumbs, extra', () => {
+            expect(ingest.MAX_EVENT_BYTES).to.equal(200 * 1000);
+            const frames = () => Array.from({ length: 30 }, (_, i) => ({
+                filename: 'app.js', lineno: i + 1, context_line: 'c'.repeat(100), pre_context: ['p'.repeat(1000)], post_context: ['q'.repeat(1000)],
+            }));
+            const event = (sizes) => ({
+                event_id: 'c'.repeat(32),
+                user: { id: 'u1' },
+                tags: { plan: 'pro' },
+                extra: { blob: 'x'.repeat(sizes.extra) },
+                breadcrumbs: Array.from({ length: 50 }, (_, i) => ({ message: `crumb ${i} ${'b'.repeat(sizes.crumb)}` })),
+                exception: { values: [{ type: 'Error', value: 'big', stacktrace: { frames: frames() } }] },
+            });
+            const trim = (sizes) => {
+                const bytes = ingest.eventBytes(event(sizes));
+                return { bytes, decoded: JSON.parse(bytes.toString('utf8')) };
+            };
+
+            // 150 KB: sent whole.
+            const whole = trim({ extra: 50 * 1000, crumb: 500 });
+            expect(whole.decoded.extra).to.not.have.property('_trimmed');
+            expect(whole.decoded.breadcrumbs).to.have.lengthOf(50);
+
+            // 235 KB, under the old limit of 900 KB: the source context goes first, and that is enough.
+            const first = trim({ extra: 150 * 1000, crumb: 500 });
+            expect(first.bytes.length).to.be.at.most(200 * 1000);
+            expect(first.decoded.extra._trimmed).to.equal('source context dropped: event over 200 KB');
+            expect(first.decoded.exception.values[0].stacktrace.frames[0]).to.not.have.property('pre_context');
+            expect(first.decoded.exception.values[0].stacktrace.frames[0].context_line).to.have.lengthOf(100);
+            expect(first.decoded.breadcrumbs).to.have.lengthOf(50);
+            expect(first.decoded.extra.blob).to.have.lengthOf(150 * 1000);
+
+            // Then the oldest breadcrumbs: the newest that fit are kept.
+            const second = trim({ extra: 150 * 1000, crumb: 4000 });
+            expect(second.bytes.length).to.be.at.most(200 * 1000);
+            expect(second.decoded.extra._trimmed).to.equal('source context dropped; oldest breadcrumbs dropped: event over 200 KB');
+            expect(second.decoded.breadcrumbs.length).to.be.within(1, 49);
+            expect(second.decoded.breadcrumbs[second.decoded.breadcrumbs.length - 1].message).to.match(/^crumb 49 /);
+            expect(second.decoded.extra.blob).to.have.lengthOf(150 * 1000);
+
+            // Then extra. User and tags are the last to go and are still there.
+            const third = trim({ extra: 400 * 1000, crumb: 500 });
+            expect(third.bytes.length).to.be.at.most(200 * 1000);
+            expect(third.decoded.extra).to.deep.equal({ _trimmed: 'source context dropped; oldest breadcrumbs dropped; extra dropped: event over 200 KB' });
+            expect(third.decoded.user).to.deep.equal({ id: 'u1' });
+            expect(third.decoded.tags).to.deep.equal({ plan: 'pro' });
+        });
+
         it('trims oversized events without mutating the caller object', () => {
             const callerExtra = { huge: 'x'.repeat(1000 * 1024) };
             const event = {
