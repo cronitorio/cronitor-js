@@ -632,6 +632,33 @@ describe('Express integration', () => {
         });
     });
 
+    it('removes the userinfo of an absolute-form request target from request.url', async () => {
+        const events = collectEvents(1);
+        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const app = express();
+        app.get('/abs/:id', () => { throw new Error('absolute target'); });
+        client.setupExpressErrorHandler(app);
+        app.use((err, _req, res, _next) => res.status(500).end(err.message));
+
+        await withServer(app, async (port) => {
+            const response = await send(port, { path: `http://canaryuser:CANARY-userinfo@127.0.0.1:${port}/abs/7?token=t0k&page=2` });
+            expect(response.status).to.equal(500);
+            await client.flush();
+            expect(events).to.have.lengthOf(1);
+            expect(events[0].request.url).to.equal(`http://127.0.0.1:${port}/abs/7?token=[Filtered]&page=2`);
+        });
+        expect(events[0].transaction).to.equal('GET /abs/:id');
+        expect(JSON.stringify(events[0].request)).to.not.include('canaryuser');
+        expect(JSON.stringify(events[0].request)).to.not.include('CANARY-userinfo');
+
+        // The same for a request object that never went through a server.
+        const request = expressIntegration.extractRequestData(
+            { method: 'GET', url: 'HTTPS://u:CANARY-pw@shop.example.test/a?b=1', headers: {} }, null,
+            { headers: true, cookies: false, query: true, body: false, ip: false },
+        );
+        expect(request.url).to.equal('HTTPS://shop.example.test/a?b=1');
+    });
+
     it('reads counters and flags in form bodies, where every value is a string', async () => {
         const readable = {
             max_tokens: '10', token_count: '12', sessions: '3', tokens_used: '250',
