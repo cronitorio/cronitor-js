@@ -49,7 +49,7 @@ async function main() {
     try {
         await until(() => fetch(`${worker}/__scheduled?cron=*/5+*+*+*+*`).then((r) => r.ok, () => false), 120000, 'the Worker');
         await fetch(`${worker}/__scheduled?cron=0+0+*+*+*`);
-        await until(() => pings.includes('nightlySync:fail') && events.length === 1, 20000, 'the fail ping and the event');
+        await until(() => pings.includes('nightlySync:fail') && events.length === 2, 20000, 'the fail ping and the two events');
     } finally {
         process.kill(-wrangler.pid);
         collector.close();
@@ -57,9 +57,15 @@ async function main() {
 
     assert.deepStrictEqual(pings.slice(0, 2), ['nightlySync:run', 'nightlySync:complete']);
     assert.deepStrictEqual(pings.slice(-2), ['nightlySync:run', 'nightlySync:fail']);
-    assert.strictEqual(events[0].exception.values[0].value, 'sync failed');
-    assert.strictEqual(events[0].tags['cronitor.monitor'], 'nightlySync');
-    console.log(`ok: ${pings.join(' ')}, 1 event`);
+    // The run that succeeds captures a message. The run that fails sends its error.
+    const message = events.find((event) => event.message);
+    const failure = events.find((event) => !event.message);
+    assert.strictEqual(message.message.formatted, 'sync is slow');
+    assert.strictEqual(message.level, 'warning');
+    assert.strictEqual(message.tags['cronitor.monitor'], 'nightlySync');
+    assert.strictEqual(failure.exception.values[0].value, 'sync failed');
+    assert.strictEqual(failure.tags['cronitor.monitor'], 'nightlySync');
+    console.log(`ok: ${pings.join(' ')}, 2 events`);
 }
 
 main().catch((err) => {

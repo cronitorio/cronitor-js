@@ -193,3 +193,69 @@ jobs:
 
       - name: Run the Workers smoke test
         run: node test/workers/smoke.js
+
+  express:
+    # The Express integration with each supported major version. package.json installs Express 5.
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    strategy:
+      fail-fast: false
+      matrix:
+        express: ['4', '5']
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Express ${{ matrix.express }}
+        run: npm install --no-save express@${{ matrix.express }}
+
+      - name: Run the Express tests
+        run: |
+          node -e "
+            const version = require('express/package.json').version;
+            if (version.split('.')[0] !== '${{ matrix.express }}') throw new Error('the tests would run with Express ' + version);
+            console.log('Express ' + version);
+          "
+          npx mocha -R spec --ui bdd test/test-express.js
+
+      - name: Pack
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+
+      - name: Install the tarball and Express ${{ matrix.express }} in an empty project
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir consumer && cd consumer
+          npm init -y > /dev/null
+          npm install ../cronitor-*.tgz typescript@5 @types/node@22 express@${{ matrix.express }} @types/express@${{ matrix.express }}
+
+      - name: Typecheck an Express application that uses the published types
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          cat > consumer.ts <<'EOF'
+          import express from 'express';
+          import Cronitor = require('cronitor');
+
+          const cronitor = Cronitor({
+              ingestKey: 'a'.repeat(32),
+              beforeSend: (event) => (event.transaction === 'GET /health' ? null : event),
+          });
+          const app = express();
+          const router = express.Router();
+          app.use('/api', router);
+          cronitor.setupExpressErrorHandler(app, {
+              shouldHandleError: (error) => !(error instanceof SyntaxError),
+              requestData: { cookies: false, ip: false },
+          });
+          export { app };
+          EOF
+          npx tsc --noEmit --strict --esModuleInterop --module commonjs --target es2020 consumer.ts

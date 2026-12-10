@@ -150,6 +150,12 @@ declare namespace Cronitor {
          * Resolves true if drained, false on timeout. Never throws.
          */
         flush(timeoutMs?: number): Promise<boolean>;
+
+        /**
+         * Instrument an Express 4 or 5 app with per-request scope isolation and error capture.
+         * Call once after defining routes and before any custom error handlers.
+         */
+        setupExpressErrorHandler(app: ExpressLikeApp, options?: ExpressErrorHandlerOptions): void;
     }
 
     // Configuration
@@ -244,6 +250,46 @@ declare namespace Cronitor {
         event_id: string;
     }
 
+    interface RequestEventData {
+        method?: string;
+        url?: string;
+        query_string?: string;
+        headers?: Record<string, string>;
+        cookies?: Record<string, string>;
+        data?: string;
+    }
+
+    /** Which request data an event carries. A key that is set wins over the client's `sendDefaultPii`. */
+    interface ExpressRequestDataOptions {
+        /** Request headers, credential headers and the URLs in header values filtered like the query string. Default `true`. */
+        headers?: boolean;
+        /** The `cookies` object and the `cookie` header, sensitive cookies filtered. Default: `sendDefaultPii`. */
+        cookies?: boolean;
+        /**
+         * The query string. Default `true`. Every value is replaced by `[Filtered]` and the names stay;
+         * with `sendDefaultPii` on, only the values of sensitive keys are replaced.
+         */
+        query?: boolean;
+        /** `req.body`, at most 10 KB, sensitive keys of JSON and form bodies filtered. Default: `sendDefaultPii`. */
+        body?: boolean;
+        /**
+         * `user.ip_address` and the headers that carry the address of the client or of proxies
+         * (`x-forwarded-for`, `forwarded`, `x-real-ip` and the like). Default: `sendDefaultPii`.
+         */
+        ip?: boolean;
+    }
+
+    interface ExpressErrorHandlerOptions {
+        /** Which errors are sent. Default: errors with no status or a status of 500 and above. */
+        shouldHandleError?: (error: any) => boolean;
+        /** `false` sends none of the request data. */
+        requestData?: ExpressRequestDataOptions | false;
+    }
+
+    interface ExpressLikeApp {
+        use: (...args: any[]) => any;
+    }
+
     interface CaptureEvent {
         event_id: string;
         timestamp?: string;
@@ -252,6 +298,8 @@ declare namespace Cronitor {
         server_name?: string;
         release?: string;
         environment?: string;
+        transaction?: string;
+        request?: RequestEventData;
         tags?: Record<string, string>;
         extra?: Record<string, any>;
         user?: User;

@@ -320,6 +320,43 @@ const cronitor = require('cronitor')('cronitor_api_key', {
 const job = cronitor.wrap('import-orders', importOrders, { captureExceptions: false });
 ```
 
+### Express
+
+Call `cronitor.setupExpressErrorHandler(app)` once after your routes and before any custom error handlers to isolate scopes per request, attach filtered request data and route transactions, and capture unhandled route errors (5xx or errors without a status by default):
+
+```javascript
+const express = require('express');
+const cronitor = require('cronitor')({ ingestKey: '<ingest_key>' });
+const app = express();
+app.get('/orders/:orderId', async (req, res) => { throw new Error('order failed'); });
+cronitor.setupExpressErrorHandler(app);
+app.use((err, req, res, next) => res.status(500).json({ error: err.message }));
+```
+
+Each event from a request carries the method, the URL, the route as `transaction`, and this request data:
+
+| `requestData` key | Default | What is sent |
+| --- | --- | --- |
+| `headers` | `true` | Request headers. The values of credential headers (`authorization`, `cookie`, `x-api-key`, and names with `token`, `secret`, `key`, `session` and the like) are replaced by `[Filtered]`. A URL in a header value (`Referer`, `X-Original-URL`, `Link` and the like) is filtered like the request URL: its query as described for `query`, and without `user:password@` and the fragment. |
+| `query` | `true` | The query string, with every value replaced by `[Filtered]`: the names stay (`email=[Filtered]&page=[Filtered]`), and so does a parameter without a value. With `sendDefaultPii: true` the values are sent, except those of sensitive keys (tokens, passwords, keys, and the one-time codes `code`, `otp` and `pin`). The path of the URL is not changed. |
+| `body` | `false` | `req.body` as your body parser left it, at most 10 KB. In JSON and form bodies the values of sensitive keys (passwords, tokens, keys, card numbers) are replaced by `[Filtered]`; other text is sent as it is. |
+| `cookies` | `false` | The `cookies` object, with the values of session and other sensitive cookies replaced by `[Filtered]`. When off, the `cookie` header is left out too. |
+| `ip` | `false` | `user.ip_address`, taken from `req.ip` (Express applies `trust proxy`), and the headers that carry the address of the client or of proxies: `x-forwarded-for`, `forwarded`, `x-real-ip`, `cf-connecting-ip`, `via` and the like. |
+
+Cookies, the client address and the request body are personal data, so they are off unless you ask for them. `sendDefaultPii: true` in the client options turns all three on, and it is the only way to send the values of a query string: `requestData.query` says whether the query string is sent at all. `requestData` in the handler options sets single keys and wins over `sendDefaultPii`: `requestData: { body: true }` sends the body and nothing else of the three, and `requestData: false` sends none of the five. If your code sets `ip_address: '{{auto}}'` with `setUser`, the address is filled in from the request unless `requestData.ip` is `false`. `shouldHandleError(error)` decides which errors are sent; by default those with no status or a status of 500 and above.
+
+```javascript
+const cronitor = require('cronitor')({ ingestKey: '<ingest_key>', sendDefaultPii: true });
+cronitor.setupExpressErrorHandler(app, {
+    requestData: { cookies: false, body: false },
+    shouldHandleError: (error) => !error.status || error.status >= 500,
+});
+```
+
+The request data is on events that are captured while the request is open. When the response has finished or the client has closed the connection, Cronitor lets go of the request: an error that a timer started inside the request reports later has no request data and no `transaction`. An error that Express passes to the error handler always has the data of its request.
+
+Express 4 and 5 are supported. Express 5 passes the rejection of an `async` handler, as in the example, to the error handlers. Express 4 does not: there the rejection is unhandled, Cronitor reports it with the request data, and Node ends the process as it does without Cronitor. On Express 4, catch the error in the handler and call `next(err)`.
+
 ### Managing Error Apps and Error Groups
 
 Use `cronitor.ErrorApp` and `cronitor.ErrorGroup` with your REST API key:
