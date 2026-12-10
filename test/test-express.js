@@ -403,7 +403,7 @@ describe('Express integration', () => {
             expect(JSON.stringify(event)).to.not.include('2001:db8::10');
         }
 
-        it('is off by default: no cookies, no client address headers, no user.ip_address', async () => {
+        it('is off by default: no cookies, no client address headers, no user.ip_address, no body', async () => {
             const event = await failingRequest({}, undefined, { id: 'u1' });
 
             expect(event.request).to.not.have.property('cookies');
@@ -411,14 +411,15 @@ describe('Express integration', () => {
             expectNoClientAddress(event);
             expect(event.user).to.deep.equal({ id: 'u1' });
             expect(JSON.stringify(event)).to.not.include('s3cr3t');
+            expect(event.request).to.not.have.property('data');
+            expect(JSON.stringify(event)).to.not.include('ada@example.com');
 
-            // Still sent: the other headers with credentials filtered, the query and the body, both filtered.
+            // Still sent: the other headers with credentials filtered, and the query, filtered.
             expect(event.request.headers['user-agent']).to.equal('smoke/1.0');
             expect(event.request.headers['content-type']).to.equal('application/json');
             expect(event.request.headers.authorization).to.equal('[Filtered]');
             expect(event.request.headers['x-api-key']).to.equal('[Filtered]');
             expect(event.request.query_string).to.equal('plan=pro&token=[Filtered]');
-            expect(JSON.parse(event.request.data)).to.deep.equal({ email: 'ada@example.com', password: '[Filtered]' });
             expect(event.transaction).to.equal('POST /pay');
         });
 
@@ -436,6 +437,7 @@ describe('Express integration', () => {
             expect(event.request.headers.forwarded).to.equal('for=203.0.113.10;proto=https');
             expect(event.user).to.deep.equal({ id: 'u1', ip_address: '127.0.0.1' });
             expect(event.request.headers.authorization).to.equal('[Filtered]');
+            expect(JSON.parse(event.request.data)).to.deep.equal({ email: 'ada@example.com', password: '[Filtered]' });
         });
 
         it('lets requestData turn single kinds on while it is off', async () => {
@@ -449,6 +451,14 @@ describe('Express integration', () => {
             expect(withIp.request.headers).to.not.have.property('cookie');
             expect(withIp.request.headers['x-real-ip']).to.equal('203.0.113.10');
             expect(withIp.user).to.deep.equal({ id: 'u1', ip_address: '127.0.0.1' });
+            expect(withIp.request).to.not.have.property('data');
+
+            // The body is asked for by name: it is sent, filtered, and nothing else comes with it.
+            const withBody = await failingRequest({}, { requestData: { body: true } }, { id: 'u1' });
+            expect(JSON.parse(withBody.request.data)).to.deep.equal({ email: 'ada@example.com', password: '[Filtered]' });
+            expect(withBody.request).to.not.have.property('cookies');
+            expectNoClientAddress(withBody);
+            expect(withBody.user).to.deep.equal({ id: 'u1' });
         });
 
         it('lets requestData turn single kinds off while it is on', async () => {
@@ -457,6 +467,11 @@ describe('Express integration', () => {
             expect(event.request.headers).to.not.have.property('cookie');
             expectNoClientAddress(event);
             expect(event.user).to.deep.equal({ id: 'u1' });
+            expect(JSON.parse(event.request.data)).to.deep.equal({ email: 'ada@example.com', password: '[Filtered]' });
+
+            const noBody = await failingRequest({ sendDefaultPii: true }, { requestData: { body: false } }, { id: 'u1' });
+            expect(noBody.request).to.not.have.property('data');
+            expect(noBody.request.cookies).to.deep.equal({ theme: 'dark', session_id: '[Filtered]' });
         });
 
         it('recognizes client address headers by the parts of their name', () => {
@@ -512,7 +527,7 @@ describe('Express integration', () => {
         app.use('/raw', express.text({ type: 'application/x-www-form-urlencoded' }));
         app.use('/json', express.json());
         app.post('/:kind/:name', (req) => { throw new Error(`${req.params.kind} ${req.params.name}`); });
-        client.setupExpressErrorHandler(app);
+        client.setupExpressErrorHandler(app, { requestData: { body: true } });
         app.use((err, _req, res, _next) => res.status(500).end(err.message));
 
         const formHeaders = { 'content-type': 'application/x-www-form-urlencoded' };
@@ -654,6 +669,7 @@ describe('Express integration', () => {
             expect(event.request).to.not.have.property('cookies');
             expect(event.request.headers).to.not.have.property('cookie');
             expect(event.request.headers).to.not.have.property('x-forwarded-for');
+            expect(event.request).to.not.have.property('data');
             expect(event).to.not.have.property('user');
             expect(JSON.stringify(event)).to.not.include('s3cr3t');
             expect(JSON.stringify(event)).to.not.include('203.0.113.10');
@@ -700,7 +716,7 @@ describe('Express integration', () => {
             expect(first.request.query_string).to.equal('plan=pro&token=[Filtered]');
             expect(first.request.headers['user-agent']).to.equal('smoke/1.0');
             expect(first.request.headers.authorization).to.equal('[Filtered]');
-            expect(JSON.parse(first.request.data)).to.deep.equal({ id: 'ord_1', password: '[Filtered]' });
+            expect(JSON.stringify(first)).to.not.include('hunter2');
             expect(first.tags).to.deep.equal({ order: 'ord_1' });
             expect(first.breadcrumbs.map((b) => `${b.category}: ${b.message}`)).to.deep.equal(['cart: priced ord_1']);
             expectNoPii(first);
@@ -711,6 +727,36 @@ describe('Express integration', () => {
             expect(second).to.not.have.property('tags');
             expect(second).to.not.have.property('breadcrumbs');
             expect(capture.getActiveScope().tags).to.deep.equal({});
+        });
+
+        it('puts the body on the message when requestData asks for it', async () => {
+            const events = collectEvents(1);
+            const client = messageClient();
+            const app = express();
+            app.use(express.json());
+            app.post('/orders', (req, res) => {
+                client.captureMessage('stock is low', { level: 'warning' });
+                res.status(201).json({ id: req.body.id });
+            });
+            client.setupExpressErrorHandler(app, { requestData: { body: true } });
+
+            await withServer(app, async (port) => {
+                const created = await send(port, {
+                    method: 'POST',
+                    path: '/orders',
+                    headers: Object.assign({ 'content-type': 'application/json' }, PII_HEADERS),
+                    body: JSON.stringify({ id: 'ord_1', password: 'hunter2' }),
+                });
+                expect(created.status).to.equal(201);
+                await client.flush();
+            });
+
+            expect(events).to.have.lengthOf(1);
+            expectWarningMessage(events[0], 'stock is low');
+            expect(JSON.parse(events[0].request.data)).to.deep.equal({ id: 'ord_1', password: '[Filtered]' });
+            expect(events[0].request).to.not.have.property('cookies');
+            expect(events[0].request.headers).to.not.have.property('x-forwarded-for');
+            expect(events[0]).to.not.have.property('user');
         });
 
         it('names the route pattern of a mounted router in the transaction of the message', async () => {

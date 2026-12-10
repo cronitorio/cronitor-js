@@ -182,7 +182,7 @@ declare namespace Cronitor {
         dedupe?: boolean;
         /**
          * Send personal data that the SDK collects on its own. Default `false`.
-         * It sets the default of `cookies` and `ip` in the `requestData` option of `setupExpressErrorHandler`.
+         * It sets the default of `cookies`, `ip` and `body` in the `requestData` option of `setupExpressErrorHandler`.
          */
         sendDefaultPii?: boolean;
     }
@@ -262,7 +262,7 @@ declare namespace Cronitor {
         cookies?: boolean;
         /** The query string, sensitive keys filtered. Default `true`. */
         query?: boolean;
-        /** `req.body`, at most 10 KB, sensitive keys of JSON and form bodies filtered. Default `true`. */
+        /** `req.body`, at most 10 KB, sensitive keys of JSON and form bodies filtered. Default: `sendDefaultPii`. */
         body?: boolean;
         /**
          * `user.ip_address` and the headers that carry the address of the client or of proxies
