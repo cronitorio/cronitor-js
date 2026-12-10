@@ -256,7 +256,7 @@ declare namespace Cronitor {
 
     /** Which request data an event carries. A key that is set wins over the client's `sendDefaultPii`. */
     interface ExpressRequestDataOptions {
-        /** Request headers, credential headers filtered. Default `true`. */
+        /** Request headers, credential headers and the URLs in header values filtered. Default `true`. */
         headers?: boolean;
         /** The `cookies` object and the `cookie` header, sensitive cookies filtered. Default: `sendDefaultPii`. */
         cookies?: boolean;

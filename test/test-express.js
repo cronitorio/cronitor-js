@@ -532,6 +532,106 @@ describe('Express integration', () => {
         expect(JSON.parse(request.data)).to.deep.equal({ otp: '[Filtered]', totp: '[Filtered]', code: 'SUMMER10', option: 'a' });
     });
 
+    describe('URLs in header values', () => {
+        const OPTS = { headers: true, cookies: false, query: true, body: false, ip: false };
+        const headersOf = (headers) => expressIntegration.extractRequestData({ method: 'GET', url: '/', headers }, null, OPTS).headers;
+
+        it('filters the query and removes the userinfo and the fragment of a header value that is a URL', () => {
+            const headers = headersOf({
+                referer: 'https://ref.example.test/page?token=CANARY-referer&q=shoes#access_token=CANARY-fragment',
+                'x-original-url': 'https://cbuser:CANARY-userinfo@cb.example.test/cb?token=CANARY-cb&code=CANARY-code&page=2',
+                'x-callback': 'HTTPS://cb.example.test:8443/cb?api_key=CANARY-key',
+                destination: 'ftp://ftpuser:CANARY-ftp@files.example.test/in/',
+                origin: 'https://shop.example.test',
+            });
+            expect(headers).to.deep.equal({
+                referer: 'https://ref.example.test/page?token=[Filtered]&q=shoes',
+                'x-original-url': 'https://cb.example.test/cb?token=[Filtered]&code=[Filtered]&page=2',
+                'x-callback': 'HTTPS://cb.example.test:8443/cb?api_key=[Filtered]',
+                destination: 'ftp://files.example.test/in/',
+                origin: 'https://shop.example.test',
+            });
+            expect(JSON.stringify(headers)).to.not.include('CANARY');
+        });
+
+        it('filters the query of a header value that is a path, and URLs inside other text', () => {
+            const headers = headersOf({
+                'x-rewrite-url': '/cb?token=CANARY-path&page=2#CANARY-fragment',
+                'x-envoy-original-path': '/orders/7?otp=CANARY-otp',
+                link: '<https://u:CANARY-userinfo@a.example.test/x?api_key=CANARY-key&page=2>; rel="next", <https://a.example.test/x?page=1>; rel="prev"',
+                'x-seen': ['https://a.example.test/?password=CANARY-pw', 'plain'],
+            });
+            expect(headers).to.deep.equal({
+                'x-rewrite-url': '/cb?token=[Filtered]&page=2',
+                'x-envoy-original-path': '/orders/7?otp=[Filtered]',
+                link: '<https://a.example.test/x?api_key=[Filtered]&page=2>; rel="next", <https://a.example.test/x?page=1>; rel="prev"',
+                'x-seen': 'https://a.example.test/?password=[Filtered], plain',
+            });
+            expect(JSON.stringify(headers)).to.not.include('CANARY');
+        });
+
+        it('leaves header values without a URL as they are', () => {
+            const plain = {
+                'user-agent': 'Mozilla/5.0 (compatible; ExampleBot/1.0; +http://bot.example.test/info.html)',
+                accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+                'content-type': 'application/json; charset=utf-8',
+                'if-none-match': 'W/"67ab43?x=1"',
+                'x-question': 'what? a=b&token=not-a-url',
+                'x-path': '/orders/7',
+                'x-empty': '',
+            };
+            expect(headersOf(plain)).to.deep.equal(plain);
+        });
+
+        it('filters the Referer of a real request, also on a message', async () => {
+            const events = collectEvents(2);
+            const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+            const app = express();
+            app.get('/boom', () => { throw new Error('boom with referer'); });
+            app.get('/note', (_req, res) => { client.captureMessage('note with referer'); res.end('ok'); });
+            client.setupExpressErrorHandler(app);
+            app.use((err, _req, res, _next) => res.status(500).end(err.message));
+
+            const headers = {
+                referer: 'https://ref.example.test/page?token=CANARY-referer&q=shoes',
+                'x-original-url': 'https://cbuser:CANARY-userinfo@cb.example.test/cb?token=CANARY-cb',
+            };
+            await withServer(app, async (port) => {
+                await send(port, { path: '/boom', headers });
+                await send(port, { path: '/note', headers });
+                await client.flush();
+            });
+
+            expect(events).to.have.lengthOf(2);
+            for (const event of events) {
+                expect(event.request.headers.referer).to.equal('https://ref.example.test/page?token=[Filtered]&q=shoes');
+                expect(event.request.headers['x-original-url']).to.equal('https://cb.example.test/cb?token=[Filtered]');
+                expect(JSON.stringify(event.request)).to.not.include('CANARY');
+            }
+        });
+
+        it('reads 100 KB of hostile header text in linear time', () => {
+            const size = 100 * 1000;
+            const hostile = [
+                '://'.repeat(size / 3),
+                `a://${'@'.repeat(size)}`,
+                `http://h/?${'&'.repeat(size)}`,
+                `http://h/?${'a=b&'.repeat(size / 4)}`,
+                '://?#'.repeat(size / 5),
+                `/${'?'.repeat(size)}`,
+                `http://h/${'#?'.repeat(size / 2)}`,
+                `${'http://u:p@h/?token=x '.repeat(size / 22)}`,
+            ];
+            for (const value of hostile) {
+                const started = process.hrtime.bigint();
+                const out = headersOf({ 'x-hostile': value })['x-hostile'];
+                const ms = Number(process.hrtime.bigint() - started) / 1e6;
+                expect(out).to.be.a('string');
+                expect(ms, `${value.slice(0, 16)}... took ${ms} ms`).to.be.below(500);
+            }
+        });
+    });
+
     it('reads counters and flags in form bodies, where every value is a string', async () => {
         const readable = {
             max_tokens: '10', token_count: '12', sessions: '3', tokens_used: '250',

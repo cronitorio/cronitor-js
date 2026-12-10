@@ -333,7 +333,7 @@ Each event from a request carries the method, the URL, the route as `transaction
 
 | `requestData` key | Default | What is sent |
 | --- | --- | --- |
-| `headers` | `true` | Request headers. The values of credential headers (`authorization`, `cookie`, `x-api-key`, and names with `token`, `secret`, `key`, `session` and the like) are replaced by `[Filtered]`. |
+| `headers` | `true` | Request headers. The values of credential headers (`authorization`, `cookie`, `x-api-key`, and names with `token`, `secret`, `key`, `session` and the like) are replaced by `[Filtered]`. A URL in a header value (`Referer`, `X-Original-URL`, `Link` and the like) is filtered like the request URL: its query as described for `query`, and without `user:password@` and the fragment. |
 | `query` | `true` | The query string, with the values of sensitive keys (tokens, passwords, keys, and the one-time codes `code`, `otp` and `pin`) replaced by `[Filtered]`. |
 | `body` | `false` | `req.body` as your body parser left it, at most 10 KB. In JSON and form bodies the values of sensitive keys (passwords, tokens, keys, card numbers) are replaced by `[Filtered]`; other text is sent as it is. |
 | `cookies` | `false` | The `cookies` object, with the values of session and other sensitive cookies replaced by `[Filtered]`. When off, the `cookie` header is left out too. |
