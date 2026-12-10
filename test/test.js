@@ -357,6 +357,17 @@ describe('Event', () => {
     });
 
     context('stop', () => {
+        let ping;
+
+        // stop() sends the counts that are left: without the stub that is a real ping to cronitor.link.
+        beforeEach(() => {
+            ping = sinon.stub(event.monitor, 'ping').resolves(true);
+        });
+
+        afterEach(() => {
+            sinon.restore();
+        });
+
         it('should clear the intervalId', () => {
             event.stop();
             expect(event.intervalId).to.not.exist;
@@ -368,6 +379,7 @@ describe('Event', () => {
                 event.tick();
                 event.stop();
                 expect(spy.calledOnce).to.be.true;
+                expect(ping).to.have.been.calledOnceWith({ metrics: { error_count: 0, count: 1, duration: 60 } });
             });
         });
     });

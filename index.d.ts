@@ -180,6 +180,12 @@ declare namespace Cronitor {
         beforeSend?: (event: CaptureEvent, hint: EventHint) => CaptureEvent | null | Promise<CaptureEvent | null>;
         ignoreErrors?: Array<string | RegExp>;
         dedupe?: boolean;
+        /**
+         * Send personal data that the SDK collects on its own. Default `false`. While it is off, every value of a
+         * query string is replaced by `[Filtered]`, and so are the e-mail and IP addresses in console breadcrumbs.
+         * Integrations take it as the default for the personal data of a request (cookies, client address, body).
+         */
+        sendDefaultPii?: boolean;
     }
 
     interface ConfigOptions {
@@ -249,17 +255,31 @@ declare namespace Cronitor {
         data?: string;
     }
 
+    /** Which request data an event carries. A key that is set wins over the client's `sendDefaultPii`. */
     interface ExpressRequestDataOptions {
+        /** Request headers, credential headers and the URLs in header values filtered like the query string. Default `true`. */
         headers?: boolean;
+        /** The `cookies` object and the `cookie` header, sensitive cookies filtered. Default: `sendDefaultPii`. */
         cookies?: boolean;
+        /**
+         * The query string. Default `true`. Every value is replaced by `[Filtered]` and the names stay;
+         * with `sendDefaultPii` on, only the values of sensitive keys are replaced.
+         */
         query?: boolean;
+        /** `req.body`, at most 10 KB, sensitive keys of JSON and form bodies filtered. Default: `sendDefaultPii`. */
         body?: boolean;
+        /**
+         * `user.ip_address` and the headers that carry the address of the client or of proxies
+         * (`x-forwarded-for`, `forwarded`, `x-real-ip` and the like). Default: `sendDefaultPii`.
+         */
         ip?: boolean;
     }
 
     interface ExpressErrorHandlerOptions {
+        /** Which errors are sent. Default: errors with no status or a status of 500 and above. */
         shouldHandleError?: (error: any) => boolean;
-        requestData?: ExpressRequestDataOptions;
+        /** `false` sends none of the request data. */
+        requestData?: ExpressRequestDataOptions | false;
     }
 
     interface ExpressLikeApp {
