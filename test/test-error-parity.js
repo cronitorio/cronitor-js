@@ -497,7 +497,7 @@ describe('Error Capture Parity', () => {
 
             const httpCrumbs = crumbs.filter((b) => b.category === 'http');
             expect(httpCrumbs).to.have.lengthOf(2);
-            expect(httpCrumbs[0].data).to.deep.equal({ 'http.request.method': 'GET', url: `${collector.baseUrl}/status/404`, 'url.query': 'q=1', status_code: 404 });
+            expect(httpCrumbs[0].data).to.deep.equal({ 'http.request.method': 'GET', url: `${collector.baseUrl}/status/404`, 'url.query': 'q=[Filtered]', status_code: 404 });
             expect(httpCrumbs[1].data.status_code).to.eq(500);
 
             const trimmed = ingest.eventBytes({

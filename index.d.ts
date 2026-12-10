@@ -178,6 +178,12 @@ declare namespace Cronitor {
         beforeSend?: (event: CaptureEvent, hint: EventHint) => CaptureEvent | null | Promise<CaptureEvent | null>;
         ignoreErrors?: Array<string | RegExp>;
         dedupe?: boolean;
+        /**
+         * Send personal data that the SDK collects on its own. Default `false`. While it is off, every value of a
+         * query string is replaced by `[Filtered]`.
+         * Integrations take it as the default for the personal data of a request (cookies, client address, body).
+         */
+        sendDefaultPii?: boolean;
     }
 
     interface ConfigOptions {

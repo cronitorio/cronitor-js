@@ -35,6 +35,7 @@ const cronitorIngestKeyOnly = Cronitor({
     },
     ignoreErrors: ['ResizeObserver', /^ECONNRESET/],
     dedupe: true,
+    sendDefaultPii: false,
 });
 const cronitorUndefinedKey = Cronitor(undefined, {
     ingestKey: 'ing_abc123',

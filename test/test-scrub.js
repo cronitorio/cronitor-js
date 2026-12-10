@@ -133,6 +133,16 @@ describe('Secrets in text', () => {
             expect(filterQueryString(undefined)).to.equal('');
         });
 
+        it('replaces every value when it is asked to, and keeps the names and the parameters without a value', () => {
+            const { filterAllQueryValues } = scrub;
+            expect(filterAllQueryValues('email=ada%40example.test&page=2&token=t&q=red+shoes')).to.equal('email=[Filtered]&page=[Filtered]&token=[Filtered]&q=[Filtered]');
+            expect(filterAllQueryValues('flag&empty=&a=b=c&&=x&user%5Bname%5D=ada')).to.equal('flag&empty=&a=[Filtered]&&=[Filtered]&user%5Bname%5D=[Filtered]');
+            expect(filterAllQueryValues('token=[Filtered]&page=2')).to.equal('token=[Filtered]&page=[Filtered]');
+            expect(filterAllQueryValues('')).to.equal('');
+            expect(filterAllQueryValues(undefined)).to.equal('');
+            expectLinear(filterAllQueryValues, ['&'.repeat(100000), '='.repeat(100000), 'a=b&'.repeat(25000)]);
+        });
+
         it('reads 100 KB of hostile text in linear time', () => {
             const size = 100 * 1000;
             expectLinear(filterQueryString, [
@@ -356,19 +366,20 @@ describe('Secrets in text', () => {
             expect(JSON.stringify(crumbs)).to.not.include('CANARY');
         });
 
-        it('filters the query string of an outgoing HTTP breadcrumb by key name', async () => {
+        // Makes three outgoing calls and returns the data of their breadcrumbs, with the base URL.
+        async function outgoingCallCrumbs(clientOptions) {
             nock.enableNetConnect('127.0.0.1');
             const server = http.createServer((_req, res) => res.end('ok'));
             await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
             const base = `http://127.0.0.1:${server.address().port}`;
             const events = collectEvents(1);
             try {
-                const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: { console: false, http: true }, dedupe: false });
+                const client = Cronitor(Object.assign({ ingestKey: 'ing_key', breadcrumbs: { console: false, http: true }, dedupe: false }, clientOptions));
                 await client.withScope(async () => {
                     await new Promise((resolve, reject) => {
                         http.get(`${base}/out/1?token=CANARY-get&page=2`, (res) => { res.resume(); res.on('end', resolve); }).on('error', reject);
                     });
-                    await fetch(`${base}/out/2?page=3&api_key=CANARY-fetch&code=CANARY-code`);
+                    await fetch(`${base}/out/2?page=3&api_key=CANARY-fetch&code=CANARY-code&email=ada%40example.test&flag&empty=`);
                     await fetch(`${base}/out/3`);
                     client.captureMessage('after the calls');
                     await client.flush();
@@ -376,13 +387,59 @@ describe('Secrets in text', () => {
             } finally {
                 await new Promise((resolve) => server.close(resolve));
             }
+            return { base, data: events[0].breadcrumbs.filter((crumb) => crumb.category === 'http').map((crumb) => crumb.data) };
+        }
 
-            const crumbs = events[0].breadcrumbs.filter((crumb) => crumb.category === 'http');
-            expect(crumbs.map((crumb) => crumb.data)).to.deep.equal([
+        it('filters the query string of an outgoing HTTP breadcrumb by key name when sendDefaultPii is on', async () => {
+            const { base, data } = await outgoingCallCrumbs({ sendDefaultPii: true });
+            expect(data).to.deep.equal([
                 { 'http.request.method': 'GET', url: `${base}/out/1`, 'url.query': 'token=[Filtered]&page=2', status_code: 200 },
-                { 'http.request.method': 'GET', url: `${base}/out/2`, 'url.query': 'page=3&api_key=[Filtered]&code=[Filtered]', status_code: 200 },
+                { 'http.request.method': 'GET', url: `${base}/out/2`, 'url.query': 'page=3&api_key=[Filtered]&code=[Filtered]&email=ada%40example.test&flag&empty=', status_code: 200 },
                 { 'http.request.method': 'GET', url: `${base}/out/3`, status_code: 200 },
             ]);
+        });
+
+        it('filters every value of the query string of an outgoing HTTP breadcrumb by default', async () => {
+            const { base, data } = await outgoingCallCrumbs({});
+            expect(data).to.deep.equal([
+                { 'http.request.method': 'GET', url: `${base}/out/1`, 'url.query': 'token=[Filtered]&page=[Filtered]', status_code: 200 },
+                { 'http.request.method': 'GET', url: `${base}/out/2`, 'url.query': 'page=[Filtered]&api_key=[Filtered]&code=[Filtered]&email=[Filtered]&flag&empty=', status_code: 200 },
+                { 'http.request.method': 'GET', url: `${base}/out/3`, status_code: 200 },
+            ]);
+        });
+
+        it('gives each client of a process the breadcrumbs that its own sendDefaultPii allows', async () => {
+            nock.enableNetConnect('127.0.0.1');
+            const collectors = [];
+            const startCollector = () => new Promise((resolve) => {
+                const events = [];
+                const server = http.createServer((req, res) => {
+                    const chunks = [];
+                    req.on('data', (chunk) => chunks.push(chunk));
+                    req.on('end', () => {
+                        if (req.method === 'POST') events.push(decodeEvent(Buffer.concat(chunks)));
+                        res.end('{}');
+                    });
+                });
+                collectors.push(server);
+                server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, events }));
+            });
+            try {
+                const [open, closed, target] = [await startCollector(), await startCollector(), await startCollector()];
+                const withPii = Cronitor({ ingestKey: 'ing_open', ingestUrl: open.url, breadcrumbs: { console: false, http: true }, sendDefaultPii: true });
+                const withoutPii = Cronitor({ ingestKey: 'ing_closed', ingestUrl: closed.url, breadcrumbs: { console: false, http: true } });
+                await withPii.withScope(async () => {
+                    await fetch(`${target.url}/out?page=2&token=CANARY`);
+                    withPii.captureMessage('from the client with personal data');
+                    withoutPii.captureMessage('from the client without');
+                    await Promise.all([withPii.flush(), withoutPii.flush()]);
+                });
+                const queries = (events) => events[0].breadcrumbs.filter((crumb) => crumb.category === 'http').map((crumb) => crumb.data['url.query']);
+                expect(queries(open.events)).to.deep.equal(['page=2&token=[Filtered]']);
+                expect(queries(closed.events)).to.deep.equal(['page=[Filtered]&token=[Filtered]']);
+            } finally {
+                await Promise.all(collectors.map((server) => new Promise((resolve) => server.close(resolve))));
+            }
         });
 
         it('keeps a value within its length limit when the scrubbed text is longer', async () => {
