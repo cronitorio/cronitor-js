@@ -611,7 +611,9 @@ describe('Error Capture Parity', () => {
             console.warn = realWarn;
         }
         expect(events.map((e) => e.exception.values[0].value)).to.deep.equal(['healthy']);
-        expect(warnings.filter((w) => w.includes('beforeSend did not settle'))).to.have.lengthOf(1);
+        // Only this client's warning is counted (it names the 40 ms). An earlier test leaves a beforeSend
+        // that never settles, and that client's warning, after the default 5000 ms, can come at any time.
+        expect(warnings.filter((w) => w.includes('beforeSend did not settle within 40 ms'))).to.have.lengthOf(1);
     });
 
     // F10: process-level events and automatic breadcrumbs followed the client created last.
