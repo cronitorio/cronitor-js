@@ -329,6 +329,8 @@ cronitor.setupExpressErrorHandler(app);
 app.use((err, req, res, next) => res.status(500).json({ error: err.message }));
 ```
 
+Express 4 and 5 are supported. Express 5 passes the rejection of an `async` handler, as in the example, to the error handlers. Express 4 does not: there the rejection is unhandled, Cronitor reports it with the request data, and Node ends the process as it does without Cronitor. On Express 4, catch the error in the handler and call `next(err)`.
+
 ### Managing Error Apps and Error Groups
 
 Use `cronitor.ErrorApp` and `cronitor.ErrorGroup` with your REST API key:

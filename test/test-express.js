@@ -8,6 +8,17 @@ const capture = require('../lib/capture');
 
 const { expect } = chai;
 
+const EXPRESS_MAJOR = Number(require('express/package.json').version.split('.')[0]);
+
+// Express 5 passes the rejection of an async handler to the error handlers. Express 4 does not: there the
+// rejection is unhandled and the request gets no response, unless the application passes it on itself.
+function asyncRoute(handler) {
+    if (EXPRESS_MAJOR >= 5) {
+        return handler;
+    }
+    return (req, res, next) => { handler(req, res, next).catch(next); };
+}
+
 function decodeEvent(rawBody) {
     const buf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody, 'hex');
     return JSON.parse(zlib.gunzipSync(buf).toString('utf8').trim().split('\n')[2]);
@@ -168,7 +179,7 @@ describe('Express integration', () => {
         const orders = express.Router({ mergeParams: true });
         orders.post('/:orderId/checkout', () => { throw new Error('sync boom'); });
         app.use('/orgs/:orgId/orders', orders);
-        app.get('/async/:id', async () => { await Promise.resolve(); throw new Error('async boom'); });
+        app.get('/async/:id', asyncRoute(async () => { await Promise.resolve(); throw new Error('async boom'); }));
         app.get(['/a', '/b'], () => { throw new Error('array boom'); });
         app.get('/already-sent', () => { const err = new Error('once'); client.captureException(err); throw err; });
 
