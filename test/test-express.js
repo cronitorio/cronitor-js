@@ -492,6 +492,51 @@ describe('Express integration', () => {
         });
     });
 
+    it('names the capture groups of a RegExp mount in the transaction instead of the IDs they matched', async () => {
+        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const app = express();
+        const boom = (req) => { throw new Error(req.originalUrl); };
+        const leaf = () => { const router = express.Router(); router.get('/detail', boom); router.get('/items/:itemId', boom); return router; };
+
+        app.use(/^\/rx\/(\d+)/, leaf());
+        app.use(/^\/org\/(?<org>[a-z]+)\/(\d+)/, leaf());
+        app.use(/^\/pair\/(\d+)\/(\d+)/, leaf());
+        app.use(/^\/opt(?:\/v(\d+))?/, leaf());
+        app.use(/^\/plain-rx/, leaf());
+        app.use(['/m1', /^\/m2\/(\d+)/], leaf());
+        const nested = express.Router();
+        nested.use(/^\/build\/(\d+)/, leaf());
+        app.use('/repo/:repo', nested);
+        client.setupExpressErrorHandler(app);
+        app.use((err, _req, res, _next) => res.status(500).end(err.message));
+
+        const expected = {
+            '/rx/12345/detail': 'GET /rx/:0/detail',
+            '/rx/12345/items/9': 'GET /rx/:0/items/:itemId',
+            '/org/acme/42/detail': 'GET /org/:org/:0/detail',
+            '/pair/7/7/detail': 'GET /pair/:0/:1/detail',
+            '/opt/v2/detail': 'GET /opt/v:0/detail',
+            '/opt/detail': 'GET /opt/detail',
+            '/plain-rx/detail': 'GET /plain-rx/detail',
+            '/m1/detail': 'GET /m1/detail',
+            '/m2/88/items/5': 'GET /m2/:0/items/:itemId',
+            '/repo/sdk/build/99/detail': 'GET /repo/:repo/build/:0/detail',
+        };
+        const events = collectEvents(Object.keys(expected).length);
+        await withServer(app, async (port) => {
+            for (const requestPath of Object.keys(expected)) {
+                expect((await send(port, { path: requestPath })).status, requestPath).to.equal(500);
+            }
+            await client.flush();
+        });
+
+        const transactions = {};
+        for (const event of events) {
+            transactions[event.exception.values[0].value] = event.transaction;
+        }
+        expect(transactions).to.deep.equal(expected);
+    });
+
     it('lets go of a request when its response ended, also when a timer started in it lives on', async function () {
         this.timeout(15000);
         const { stdout } = await execFile(
