@@ -180,6 +180,11 @@ declare namespace Cronitor {
         beforeSend?: (event: CaptureEvent, hint: EventHint) => CaptureEvent | null | Promise<CaptureEvent | null>;
         ignoreErrors?: Array<string | RegExp>;
         dedupe?: boolean;
+        /**
+         * Send personal data that the SDK collects on its own. Default `false`.
+         * It sets the default of `cookies` and `ip` in the `requestData` option of `setupExpressErrorHandler`.
+         */
+        sendDefaultPii?: boolean;
     }
 
     interface ConfigOptions {
@@ -249,17 +254,28 @@ declare namespace Cronitor {
         data?: string;
     }
 
+    /** Which request data an event carries. A key that is set wins over the client's `sendDefaultPii`. */
     interface ExpressRequestDataOptions {
+        /** Request headers, credential headers filtered. Default `true`. */
         headers?: boolean;
+        /** The `cookies` object and the `cookie` header, sensitive cookies filtered. Default: `sendDefaultPii`. */
         cookies?: boolean;
+        /** The query string, sensitive keys filtered. Default `true`. */
         query?: boolean;
+        /** `req.body`, at most 10 KB, sensitive keys of JSON and form bodies filtered. Default `true`. */
         body?: boolean;
+        /**
+         * `user.ip_address` and the headers that carry the address of the client or of proxies
+         * (`x-forwarded-for`, `forwarded`, `x-real-ip` and the like). Default: `sendDefaultPii`.
+         */
         ip?: boolean;
     }
 
     interface ExpressErrorHandlerOptions {
+        /** Which errors are sent. Default: errors with no status or a status of 500 and above. */
         shouldHandleError?: (error: any) => boolean;
-        requestData?: ExpressRequestDataOptions;
+        /** `false` sends none of the request data. */
+        requestData?: ExpressRequestDataOptions | false;
     }
 
     interface ExpressLikeApp {

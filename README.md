@@ -329,6 +329,26 @@ cronitor.setupExpressErrorHandler(app);
 app.use((err, req, res, next) => res.status(500).json({ error: err.message }));
 ```
 
+Each event from a request carries the method, the URL, the route as `transaction`, and this request data:
+
+| `requestData` key | Default | What is sent |
+| --- | --- | --- |
+| `headers` | `true` | Request headers. The values of credential headers (`authorization`, `cookie`, `x-api-key`, and names with `token`, `secret`, `key`, `session` and the like) are replaced by `[Filtered]`. |
+| `query` | `true` | The query string, with the values of sensitive keys replaced by `[Filtered]`. |
+| `body` | `true` | `req.body` as your body parser left it, at most 10 KB. In JSON and form bodies the values of sensitive keys (passwords, tokens, keys, card numbers) are replaced by `[Filtered]`; other text is sent as it is. |
+| `cookies` | `false` | The `cookies` object, with the values of session and other sensitive cookies replaced by `[Filtered]`. When off, the `cookie` header is left out too. |
+| `ip` | `false` | `user.ip_address`, taken from `req.ip` (Express applies `trust proxy`), and the headers that carry the address of the client or of proxies: `x-forwarded-for`, `forwarded`, `x-real-ip`, `cf-connecting-ip`, `via` and the like. |
+
+Cookies and the client address are personal data, so they are off unless you ask for them. `sendDefaultPii: true` in the client options turns both on. `requestData` in the handler options sets single keys and wins over `sendDefaultPii`; `requestData: false` sends none of the five. If your code sets `ip_address: '{{auto}}'` with `setUser`, the address is filled in from the request unless `requestData.ip` is `false`. `shouldHandleError(error)` decides which errors are sent; by default those with no status or a status of 500 and above.
+
+```javascript
+const cronitor = require('cronitor')({ ingestKey: '<ingest_key>', sendDefaultPii: true });
+cronitor.setupExpressErrorHandler(app, {
+    requestData: { cookies: false, body: false },
+    shouldHandleError: (error) => !error.status || error.status >= 500,
+});
+```
+
 Express 4 and 5 are supported. Express 5 passes the rejection of an `async` handler, as in the example, to the error handlers. Express 4 does not: there the rejection is unhandled, Cronitor reports it with the request data, and Node ends the process as it does without Cronitor. On Express 4, catch the error in the handler and call `next(err)`.
 
 ### Managing Error Apps and Error Groups

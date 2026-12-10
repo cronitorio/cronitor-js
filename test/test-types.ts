@@ -215,6 +215,9 @@ const expressLikeApp = {
     handle: (_req: any, _res: any, _next?: any) => {},
 };
 cronitorWithConfig.setupExpressErrorHandler(expressLikeApp);
+cronitorWithConfig.setupExpressErrorHandler(expressLikeApp, { requestData: false });
+const cronitorWithPii = Cronitor('api-key', { ingestKey: 'ingest-key', sendDefaultPii: true });
+cronitorWithPii.setupExpressErrorHandler(expressLikeApp, { requestData: { ip: false } });
 cronitorWithConfig.setupExpressErrorHandler(expressLikeApp, {
     shouldHandleError: (err) => !err?.status || err.status >= 500,
     requestData: {

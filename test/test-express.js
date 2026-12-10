@@ -5,6 +5,7 @@ const nock = require('nock');
 const zlib = require('zlib');
 const Cronitor = require('../lib/cronitor');
 const capture = require('../lib/capture');
+const expressIntegration = require('../lib/express');
 
 const { expect } = chai;
 
@@ -73,7 +74,7 @@ describe('Express integration', () => {
 
     it('isolates concurrent request scopes, sub-apps, client IP, and trust proxy protocol', async () => {
         const events = collectEvents(2);
-        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false, sendDefaultPii: true });
         const app = express();
         app.set('trust proxy', true);
 
@@ -123,7 +124,7 @@ describe('Express integration', () => {
 
     it('honours trust proxy for user.ip_address, survives client disconnect, and falls back to socket address', async () => {
         const events = collectEvents(3);
-        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false, sendDefaultPii: true });
 
         const untrusted = express();
         untrusted.get('/u', () => { throw new Error('untrusted'); });
@@ -212,7 +213,7 @@ describe('Express integration', () => {
 
     it('filters sensitive headers, cookies, query params, and nested body fields and bounds body serialization', async () => {
         const events = collectEvents(5);
-        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false, sendDefaultPii: true });
         const app = express();
         app.use(express.json({ limit: '50kb' }));
         app.use(express.urlencoded({ extended: false }));
@@ -341,6 +342,151 @@ describe('Express integration', () => {
         const longKeyEv = events.find((e) => e.exception.values[0].value === 'longkey failed');
         expect(longKeyMs).to.be.below(500);
         expect(Buffer.byteLength(longKeyEv.request.data, 'utf8')).to.be.at.most(10240);
+    });
+
+    describe('sendDefaultPii', () => {
+        const CLIENT_ADDRESS_HEADERS = {
+            'x-forwarded-for': '203.0.113.10, 10.0.0.1',
+            'x-forwarded-host': 'shop.example',
+            'x-real-ip': '203.0.113.10',
+            forwarded: 'for=203.0.113.10;proto=https',
+            'cf-connecting-ip': '203.0.113.10',
+            'cf-connecting-ipv6': '2001:db8::10',
+            'true-client-ip': '203.0.113.10',
+            'fly-client-ip': '203.0.113.10',
+            'x-azure-clientip': '203.0.113.10',
+            'x-vercel-forwarded-for': '203.0.113.10',
+            'x-envoy-external-address': '203.0.113.10',
+            'x-remote-addr': '203.0.113.10',
+            via: '1.1 proxy.internal',
+        };
+
+        // One failing request with every kind of personal data on it. Returns the event.
+        async function failingRequest(clientOptions, handlerOptions, user) {
+            const events = collectEvents(1);
+            const client = Cronitor(Object.assign({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false }, clientOptions));
+            const app = express();
+            app.use(express.json());
+            app.post('/pay', () => {
+                if (user) client.setUser(user);
+                throw new Error('pay failed');
+            });
+            client.setupExpressErrorHandler(app, handlerOptions);
+            app.use((err, _req, res, _next) => res.status(500).end(err.message));
+            await withServer(app, async (port) => {
+                await send(port, {
+                    method: 'POST',
+                    path: '/pay?plan=pro&token=t0k',
+                    headers: Object.assign({
+                        'content-type': 'application/json',
+                        'user-agent': 'smoke/1.0',
+                        authorization: 'Bearer abc',
+                        'x-api-key': 'k1',
+                        cookie: 'theme=dark; session_id=s3cr3t',
+                    }, CLIENT_ADDRESS_HEADERS),
+                    body: JSON.stringify({ email: 'ada@example.com', password: 'hunter2' }),
+                });
+                await client.flush();
+            });
+            expect(events).to.have.lengthOf(1);
+            return events[0];
+        }
+
+        function expectNoClientAddress(event) {
+            for (const name of Object.keys(CLIENT_ADDRESS_HEADERS)) {
+                expect(event.request.headers, name).to.not.have.property(name);
+            }
+            expect(JSON.stringify(event)).to.not.include('203.0.113.10');
+            expect(JSON.stringify(event)).to.not.include('2001:db8::10');
+        }
+
+        it('is off by default: no cookies, no client address headers, no user.ip_address', async () => {
+            const event = await failingRequest({}, undefined, { id: 'u1' });
+
+            expect(event.request).to.not.have.property('cookies');
+            expect(event.request.headers).to.not.have.property('cookie');
+            expectNoClientAddress(event);
+            expect(event.user).to.deep.equal({ id: 'u1' });
+            expect(JSON.stringify(event)).to.not.include('s3cr3t');
+
+            // Still sent: the other headers with credentials filtered, the query and the body, both filtered.
+            expect(event.request.headers['user-agent']).to.equal('smoke/1.0');
+            expect(event.request.headers['content-type']).to.equal('application/json');
+            expect(event.request.headers.authorization).to.equal('[Filtered]');
+            expect(event.request.headers['x-api-key']).to.equal('[Filtered]');
+            expect(event.request.query_string).to.equal('plan=pro&token=[Filtered]');
+            expect(JSON.parse(event.request.data)).to.deep.equal({ email: 'ada@example.com', password: '[Filtered]' });
+            expect(event.transaction).to.equal('POST /pay');
+        });
+
+        it('sends no user at all when the application set none', async () => {
+            const event = await failingRequest({}, undefined, null);
+            expect(event).to.not.have.property('user');
+        });
+
+        it('sends cookies, client address headers and user.ip_address when it is on', async () => {
+            const event = await failingRequest({ sendDefaultPii: true }, undefined, { id: 'u1' });
+
+            expect(event.request.cookies).to.deep.equal({ theme: 'dark', session_id: '[Filtered]' });
+            expect(event.request.headers.cookie).to.equal('[Filtered]');
+            expect(event.request.headers['x-forwarded-for']).to.equal('203.0.113.10, 10.0.0.1');
+            expect(event.request.headers.forwarded).to.equal('for=203.0.113.10;proto=https');
+            expect(event.user).to.deep.equal({ id: 'u1', ip_address: '127.0.0.1' });
+            expect(event.request.headers.authorization).to.equal('[Filtered]');
+        });
+
+        it('lets requestData turn single kinds on while it is off', async () => {
+            const withCookies = await failingRequest({}, { requestData: { cookies: true } }, { id: 'u1' });
+            expect(withCookies.request.cookies).to.deep.equal({ theme: 'dark', session_id: '[Filtered]' });
+            expectNoClientAddress(withCookies);
+            expect(withCookies.user).to.deep.equal({ id: 'u1' });
+
+            const withIp = await failingRequest({}, { requestData: { ip: true } }, { id: 'u1' });
+            expect(withIp.request).to.not.have.property('cookies');
+            expect(withIp.request.headers).to.not.have.property('cookie');
+            expect(withIp.request.headers['x-real-ip']).to.equal('203.0.113.10');
+            expect(withIp.user).to.deep.equal({ id: 'u1', ip_address: '127.0.0.1' });
+        });
+
+        it('lets requestData turn single kinds off while it is on', async () => {
+            const event = await failingRequest({ sendDefaultPii: true }, { requestData: { ip: false, cookies: false } }, { id: 'u1' });
+            expect(event.request).to.not.have.property('cookies');
+            expect(event.request.headers).to.not.have.property('cookie');
+            expectNoClientAddress(event);
+            expect(event.user).to.deep.equal({ id: 'u1' });
+        });
+
+        it('recognizes client address headers by the parts of their name', () => {
+            const dropped = [
+                'x-forwarded-for', 'x-forwarded', 'forwarded-for', 'forwarded', 'x-original-forwarded-for', 'x-vercel-forwarded-for',
+                'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'x-client-ip', 'true-client-ip', 'cf-connecting-ip',
+                'cf-connecting-ipv6', 'cf-pseudo-ipv4', 'cf-ipcountry', 'fastly-client-ip', 'fly-client-ip', 'x-cluster-client-ip',
+                'x-appengine-user-ip', 'x-azure-clientip', 'x-azure-socketip', 'x-envoy-external-address', 'x-remote-addr',
+                'x-remote-ip', 'remote-user', 'x-originating-ip', 'x-nf-client-connection-ip', 'x-sucuri-clientip', 'do-connecting-ip',
+                'x-vercel-ip-city', 'via',
+            ];
+            const kept = [
+                'accept', 'accept-encoding', 'accept-language', 'cache-control', 'content-length', 'content-type', 'host',
+                'if-none-match', 'origin', 'referer', 'sec-ch-ua', 'sec-fetch-site', 'traceparent', 'user-agent', 'x-api-version',
+                'x-description', 'x-request-id', 'x-shopify-topic', 'x-skip-cache', 'x-zip', 'tip', 'x-vial', 'x-ipad',
+            ];
+            const headers = {};
+            for (const name of dropped.concat(kept)) headers[name] = 'v';
+            const extract = (requestData) => Object.keys(expressIntegration.extractRequestData({ method: 'GET', url: '/', headers }, null, requestData).headers).sort();
+
+            const off = { headers: true, cookies: false, query: true, body: true, ip: false };
+            expect(extract(off)).to.deep.equal(kept.slice().sort());
+            expect(extract(Object.assign({}, off, { ip: true }))).to.deep.equal(dropped.concat(kept).sort());
+        });
+
+        it("fills in an ip_address of '{{auto}}' that the application set, unless requestData.ip is false", async () => {
+            const asked = await failingRequest({}, undefined, { id: 'u1', ip_address: '{{auto}}' });
+            expect(asked.user).to.deep.equal({ id: 'u1', ip_address: '127.0.0.1' });
+            expect(asked.request.headers).to.not.have.property('x-forwarded-for');
+
+            const refused = await failingRequest({}, { requestData: { ip: false } }, { id: 'u1', ip_address: '{{auto}}' });
+            expect(refused.user.ip_address).to.equal('{{auto}}');
+        });
     });
 
     it('skips 4xx by default, supports shouldHandleError/requestData, and is a no-op without ingestKey', async () => {
