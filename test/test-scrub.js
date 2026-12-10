@@ -1,0 +1,198 @@
+const chai = require('chai');
+const nock = require('nock');
+const zlib = require('zlib');
+const Cronitor = require('../lib/cronitor');
+const capture = require('../lib/capture');
+const scrub = require('../lib/scrub');
+
+const { expect } = chai;
+
+function decodeEvent(rawBody) {
+    const buf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody, 'hex');
+    return JSON.parse(zlib.gunzipSync(buf).toString('utf8').trim().split('\n')[2]);
+}
+
+function collectEvents(count) {
+    const events = [];
+    nock('https://cronitor.link').post('/e').times(count).reply(200, (_, body) => { events.push(decodeEvent(body)); return {}; });
+    return events;
+}
+
+// The slowest of these takes a few milliseconds. A pattern that backtracks takes minutes.
+function expectLinear(fn, inputs, limitMs = 500) {
+    for (const input of inputs) {
+        const started = process.hrtime.bigint();
+        const out = fn(input);
+        const ms = Number(process.hrtime.bigint() - started) / 1e6;
+        expect(out).to.be.a('string');
+        expect(ms, `${input.slice(0, 16)}... (${input.length} characters) took ${ms} ms`).to.be.below(limitMs);
+    }
+}
+
+describe('Secrets in text', () => {
+    describe('scrubText', () => {
+        const { scrubText } = scrub;
+
+        it('replaces the token after Bearer and Basic', () => {
+            expect(scrubText('upstream said 401 for Authorization: Bearer eyJhbGciOi.J9.sig-x_y'))
+                .to.equal('upstream said 401 for Authorization: Bearer [Filtered]');
+            expect(scrubText('sent "authorization: basic dXNlcjpwYXNz" and got 403'))
+                .to.equal('sent "authorization: basic [Filtered]" and got 403');
+            expect(scrubText('Bearer abc123, then BEARER\tdef456; Basic Zm9vOmJhcg=='))
+                .to.equal('Bearer [Filtered], then BEARER [Filtered]; Basic [Filtered]');
+        });
+
+        it('replaces the userinfo of a URL', () => {
+            expect(scrubText('connect ECONNREFUSED postgres://app:s3cr3t@db.internal:5432/shop'))
+                .to.equal('connect ECONNREFUSED postgres://[Filtered]@db.internal:5432/shop');
+            expect(scrubText('GET https://user:pw@a.example.test/x and redis://:pw2@cache:6379'))
+                .to.equal('GET https://[Filtered]@a.example.test/x and redis://[Filtered]@cache:6379');
+            expect(scrubText('see https://example.test/docs/@handle and mail ada@example.test'))
+                .to.equal('see https://example.test/docs/@handle and mail ada@example.test');
+        });
+
+        it('replaces the value after a sensitive name', () => {
+            expect(scrubText('login failed: password=hunter2 user=ada')).to.equal('login failed: password=[Filtered] user=ada');
+            expect(scrubText('api_key: sk_live_1 and apiKey = sk_live_2, x-api-key:sk_live_3'))
+                .to.equal('api_key: [Filtered] and apiKey = [Filtered], x-api-key:[Filtered]');
+            expect(scrubText('GET /cb?token=abc&page=2&access_token=def#frag failed'))
+                .to.equal('GET /cb?token=[Filtered]&page=2&access_token=[Filtered]#frag failed');
+            expect(scrubText('body was {"user":"ada","password":"hunter2","pin": 1234}'))
+                .to.equal('body was {"user":"ada","password":"[Filtered]","pin": [Filtered]}');
+            expect(scrubText("secret='a b c' otp=123456 client_secret=\"x y\" rest"))
+                .to.equal("secret='[Filtered]' otp=[Filtered] client_secret=\"[Filtered]\" rest");
+            expect(scrubText('Authorization: Token abc123')).to.equal('Authorization: Token [Filtered]');
+            expect(scrubText('sent Proxy-Authorization: Digest username="u", response="r"\nand authorization: abc'))
+                .to.equal('sent Proxy-Authorization: Digest [Filtered]\nand authorization: [Filtered]');
+        });
+
+        it('leaves text without one of the three shapes as it is', () => {
+            const kept = [
+                'Cannot read properties of undefined (reading \'token\')',
+                'TokenExpiredError: jwt expired',
+                'JsonWebTokenError: invalid signature',
+                'order 7 failed for ada@example.test from 203.0.113.10 at 12:34:56',
+                'author: ada, tokenizer=bpe, keyword=shoes, key: value, max=3',
+                'Basic', 'the bearer', 'a=b', '', 'x',
+                'https://example.test:8443/path?page=2',
+                'password', 'password=', 'password: ',
+            ];
+            for (const text of kept) {
+                expect(scrubText(text), text).to.equal(text);
+            }
+            expect(scrubText(undefined)).to.equal(undefined);
+            expect(scrubText(42)).to.equal(42);
+        });
+
+        it('filters a value once', () => {
+            const once = scrubText('password=hunter2 Bearer abc https://u:p@h/');
+            expect(once).to.equal('password=[Filtered] Bearer [Filtered] https://[Filtered]@h/');
+            expect(scrubText(once)).to.equal(once);
+        });
+
+        it('reads 100 KB of hostile text in linear time', () => {
+            const size = 100 * 1000;
+            expectLinear(scrubText, [
+                'a'.repeat(size),
+                `Bearer${' '.repeat(size)}\n`,
+                'Bearer '.repeat(size / 7),
+                'Basic\t'.repeat(size / 6),
+                `${'a'.repeat(size)}=`,
+                `${' '.repeat(size)}=`,
+                'password='.repeat(size / 9),
+                'password:"'.repeat(size / 10),
+                'a=b&'.repeat(size / 4),
+                'token = '.repeat(size / 8),
+                ':'.repeat(size),
+                '='.repeat(size),
+                '://'.repeat(size / 3),
+                `x://${'@'.repeat(size)}`,
+                `x://${'a'.repeat(size)}`,
+                'x://a@'.repeat(size / 6),
+                `${'pass-'.repeat(size / 5)}:x`,
+                `${'aB'.repeat(size / 2)}=1`,
+                `password="${'\\"'.repeat(size / 2)}`,
+            ]);
+        });
+    });
+
+    describe('in events', () => {
+        const SECRET_TEXT = 'charge failed: token=CANARY-token Bearer CANARY-bearer https://app:CANARY-userinfo@pay.example.test/v1 for ada@example.test';
+        const CLEAN_TEXT = 'charge failed: token=[Filtered] Bearer [Filtered] https://[Filtered]@pay.example.test/v1 for ada@example.test';
+
+        beforeEach(() => {
+            capture.resetDefaultScope();
+            nock.disableNetConnect();
+        });
+
+        afterEach(() => {
+            capture.resetDefaultScope();
+            nock.cleanAll();
+            nock.enableNetConnect();
+        });
+
+        it('scrubs the value of an exception and of its causes', async () => {
+            const events = collectEvents(1);
+            const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+            const cause = new Error('db said password=CANARY-cause');
+            client.captureException(new Error(SECRET_TEXT, { cause }));
+            await client.flush();
+
+            expect(events).to.have.lengthOf(1);
+            expect(events[0].exception.values.map((v) => v.value)).to.deep.equal(['db said password=[Filtered]', CLEAN_TEXT]);
+            expect(JSON.stringify(events[0].exception.values.map((v) => v.value))).to.not.include('CANARY');
+        });
+
+        it('scrubs a thrown value that is not an Error, and the text of a message', async () => {
+            const events = collectEvents(4);
+            const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+            client.captureException(`string ${SECRET_TEXT}`);
+            client.captureException({ message: `object ${SECRET_TEXT}` });
+            client.captureMessage(`message ${SECRET_TEXT}`);
+            await client.flush();
+            const withStack = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false, attachStacktrace: true });
+            withStack.captureMessage(`stack ${SECRET_TEXT}`);
+            await withStack.flush();
+
+            expect(events).to.have.lengthOf(4);
+            const texts = events.map((event) => [
+                event.message ? event.message.formatted : null,
+                event.exception ? event.exception.values[0].value : null,
+            ]);
+            expect(texts).to.have.deep.members([
+                [null, `string ${CLEAN_TEXT}`],
+                [null, `object ${CLEAN_TEXT}`],
+                [`message ${CLEAN_TEXT}`, null],
+                [`stack ${CLEAN_TEXT}`, `stack ${CLEAN_TEXT}`],
+            ]);
+        });
+
+        it('gives beforeSend the scrubbed text and matches ignoreErrors against the text as it was written', async () => {
+            const events = collectEvents(1);
+            const seen = [];
+            const client = Cronitor({
+                ingestKey: 'ing_key',
+                breadcrumbs: false,
+                dedupe: false,
+                ignoreErrors: ['token=CANARY-ignored'],
+                beforeSend: (event) => { seen.push(event.exception.values[0].value); return event; },
+            });
+            expect(client.captureException(new Error('skip me: token=CANARY-ignored'))).to.equal(null);
+            client.captureException(new Error(SECRET_TEXT));
+            await client.flush();
+
+            expect(seen).to.deep.equal([CLEAN_TEXT]);
+            expect(events).to.have.lengthOf(1);
+        });
+
+        it('keeps a value within its length limit when the scrubbed text is longer', async () => {
+            const events = collectEvents(1);
+            const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+            client.captureException(new Error('pin=1 '.repeat(1000)));
+            await client.flush();
+
+            expect(events[0].exception.values[0].value).to.have.lengthOf(4000);
+            expect(events[0].exception.values[0].value.startsWith('pin=[Filtered] pin=[Filtered] ')).to.equal(true);
+        });
+    });
+});
