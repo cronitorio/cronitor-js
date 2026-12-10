@@ -211,7 +211,7 @@ Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using 
 
 An ingest key alone sends both error events and job pings: without an API key, pings are sent with the ingest key. Monitor sync (`Monitor.put`, `applyConfig`) and the REST API (`ErrorApp`, `ErrorGroup`, and the other `Monitor` calls) need an API key.
 
-When a host gives no HTTP response (a DNS, connection or TLS failure, or a timeout), the request is sent at once to the next host. Pings go to `https://ingest.monitor.io`, then `https://cronitor.link`, then `https://cronitor.io`; error events go to `https://ingest.monitor.io`, then `https://cronitor.link`. EU clients use `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and never a US host. After a fallback, requests start at the host that answered for 5 minutes. Any other `ingestUrl`, such as a proxy, is the only host used.
+When a host gives no HTTP response (a DNS, connection or TLS failure, or a timeout), the request is sent at once to the next host. Pings and error events go to `https://ingest.monitor.io`, then `https://cronitor.link`, then `https://monitor.io`. EU clients use `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and never a US host. After a fallback, requests start at the host that answered for 5 minutes. Any other `ingestUrl`, such as a proxy, is the only host used.
 
 ```javascript
 const cronitor = require('cronitor')({

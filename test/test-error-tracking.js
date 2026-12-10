@@ -10,7 +10,7 @@ const ingest = require('../lib/ingest');
 
 const { expect } = chai;
 
-const EVENT_HOSTS = ['https://ingest.monitor.io', 'https://cronitor.link'];
+const US_HOSTS = ['https://ingest.monitor.io', 'https://cronitor.link', 'https://monitor.io'];
 
 function decodeGzippedEnvelope(rawBody) {
     const buf = Buffer.isBuffer(rawBody)
@@ -60,13 +60,13 @@ describe('Error Tracking', () => {
                 ingestKey: 'ing_abc123',
                 url: 'https://ingest.monitor.io/e',
                 publicDsn: 'https://ing_abc123@ingest.monitor.io/1',
-                eventHosts: ['https://ingest.monitor.io', 'https://cronitor.link'],
+                ingestHosts: US_HOSTS,
             });
             expect(ingest.credentialsFromKey('dev_key', 'http://localhost:9100/prefix/')).to.deep.equal({
                 ingestKey: 'dev_key',
                 url: 'http://localhost:9100/prefix/e',
                 publicDsn: 'http://dev_key@localhost:9100/prefix/1',
-                eventHosts: ['http://localhost:9100/prefix'],
+                ingestHosts: ['http://localhost:9100/prefix'],
             });
             expect(ingest.credentialsFromKey('ing_abc123', 'eu.cronitor.link').url).to.eq('https://eu.cronitor.link/e');
         });
@@ -202,7 +202,7 @@ describe('Error Tracking', () => {
         });
 
         it('times out an envelope after ingestTimeout', async () => {
-            EVENT_HOSTS.forEach((host) => nock(host).post('/e').delay(300).reply(200, {}));
+            US_HOSTS.forEach((host) => nock(host).post('/e').delay(300).reply(200, {}));
 
             const lines = [];
             const originalWarn = console.warn;
@@ -216,14 +216,13 @@ describe('Error Tracking', () => {
             }
 
             expect(lines).to.deep.equal([
-                'Cronitor could not send an envelope to https://cronitor.link/e: ECONNABORTED timeout of 30ms exceeded',
+                'Cronitor could not send an envelope to https://monitor.io/e: ECONNABORTED timeout of 30ms exceeded',
             ]);
         });
 
         it('logs a failed send once until a send succeeds', async () => {
             const collector = nock('https://ingest.monitor.io');
-            collector.post('/e').replyWithError({ code: 'ECONNRESET', message: 'socket hang up' });
-            nock('https://cronitor.link').post('/e').replyWithError({ code: 'ECONNRESET', message: 'socket hang up' });
+            US_HOSTS.forEach((host) => nock(host).post('/e').replyWithError({ code: 'ECONNRESET', message: 'socket hang up' }));
             collector.post('/e').reply(503, '');
             collector.post('/e').reply(200, {});
             collector.post('/e').reply(503, '');
@@ -243,7 +242,7 @@ describe('Error Tracking', () => {
             }
 
             expect(lines).to.deep.equal([
-                'Cronitor could not send an envelope to https://cronitor.link/e: ECONNRESET socket hang up',
+                'Cronitor could not send an envelope to https://monitor.io/e: ECONNRESET socket hang up',
                 'Cronitor rejected an envelope with HTTP 503.',
             ]);
         });
@@ -287,7 +286,7 @@ describe('Error Tracking', () => {
         });
 
         it('logs one short line without the ingest key or API key when a send fails', async () => {
-            EVENT_HOSTS.forEach((host) => nock(host)
+            US_HOSTS.forEach((host) => nock(host)
                 .post('/e')
                 .replyWithError({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 127.0.0.1:443' }));
 
@@ -306,7 +305,7 @@ describe('Error Tracking', () => {
             }
 
             expect(lines).to.deep.equal([
-                'Cronitor could not send an envelope to https://cronitor.link/e: ECONNREFUSED connect ECONNREFUSED 127.0.0.1:443',
+                'Cronitor could not send an envelope to https://monitor.io/e: ECONNREFUSED connect ECONNREFUSED 127.0.0.1:443',
             ]);
         });
     });

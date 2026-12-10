@@ -174,7 +174,7 @@ declare namespace Cronitor {
          * The host for pings and error events. Default `https://ingest.monitor.io`. EU accounts set
          * `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` is treated the same).
          * A request that gets no HTTP response from one of these hosts is sent to the next one:
-         * `ingest.monitor.io`, `cronitor.link`, then for pings `cronitor.io`; in the EU
+         * `ingest.monitor.io`, `cronitor.link`, then `monitor.io`; in the EU
          * `eu.ingest.monitor.io`, then `eu.cronitor.link`. Any other URL is the only host used.
          */
         ingestUrl?: string;

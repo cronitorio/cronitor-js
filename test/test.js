@@ -87,7 +87,7 @@ describe('Printing a client', () => {
             ingestKey: INGEST_KEY,
             url: 'http://127.0.0.1:9/e',
             publicDsn: `http://${INGEST_KEY}@127.0.0.1:9/1`,
-            eventHosts: ['http://127.0.0.1:9'],
+            ingestHosts: ['http://127.0.0.1:9'],
         });
         expect(Object.keys(client._api)).to.include.members(['key', 'axios', 'pingUrl']);
     });
@@ -333,7 +333,7 @@ describe('Monitor', () => {
             const client = require('../lib/cronitor')('secretApiKey');
             nock('https://ingest.monitor.io').get('/ping/secretApiKey/a-key').query(true).reply(500, '');
             const sent = await new client.Monitor('a-key').ping();
-            client._api.pingHosts.forEach((host) => nock(host).get('/ping/secretApiKey/a-key').query(true)
+            client._api.ingestHosts.forEach((host) => nock(host).get('/ping/secretApiKey/a-key').query(true)
                 .replyWithError(`connect failed for ${host}/ping/secretApiKey/a-key`));
             await new client.Monitor('a-key').ping();
             expect(sent).to.eq(false);
@@ -345,7 +345,7 @@ describe('Monitor', () => {
 
         expect(lines).to.deep.equal([
             'Cronitor ping for monitor a-key failed: ERR_BAD_RESPONSE Request failed with status code 500',
-            'Cronitor ping for monitor a-key failed: connect failed for https://cronitor.io/ping/<api key>/a-key',
+            'Cronitor ping for monitor a-key failed: connect failed for https://monitor.io/ping/<api key>/a-key',
         ]);
     });
 
