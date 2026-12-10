@@ -507,6 +507,31 @@ describe('Express integration', () => {
         });
     });
 
+    it('filters one-time codes in the query string and keeps the keys that only look like them', async () => {
+        const filter = expressIntegration.filterQueryString;
+        expect(filter('code=4%2FoAuthC0de&state=xyz&otp=123456&pin=4321&totp=654321&otp_code=11&mfa_otp=22'))
+            .to.equal('code=[Filtered]&state=xyz&otp=[Filtered]&pin=[Filtered]&totp=[Filtered]&otp_code=[Filtered]&mfa_otp=[Filtered]');
+        expect(filter('Code=A&OTP=B&userPin=C&oneTimeOtp=D')).to.equal('Code=[Filtered]&OTP=[Filtered]&userPin=[Filtered]&oneTimeOtp=[Filtered]');
+
+        // Not credentials: other keys that end in "code", and words that only contain "otp" or "pin".
+        const kept = 'zip_code=90210&country_code=US&status_code=500&barcode=b1&codec=h264&option=a&spinner=1&shipping=fast&laptop=1';
+        expect(filter(kept)).to.equal(kept);
+        // Personal values are not credentials: what happens to them is not decided here.
+        expect(filter('email=ada%40example.com&phone=555')).to.equal('email=ada%40example.com&phone=555');
+
+        // A request body has its own list: a one-time password is filtered there too, "code" is an
+        // ordinary field of a body (a coupon, a country, an error code).
+        const request = expressIntegration.extractRequestData({
+            method: 'POST',
+            url: '/verify?code=c0de&otp=123456',
+            headers: { host: 'shop.example', 'content-type': 'application/json' },
+            body: { otp: '123456', totp: '654321', code: 'SUMMER10', option: 'a' },
+        }, null, { headers: true, cookies: false, query: true, body: true, ip: false });
+        expect(request.url).to.equal('http://shop.example/verify?code=[Filtered]&otp=[Filtered]');
+        expect(request.query_string).to.equal('code=[Filtered]&otp=[Filtered]');
+        expect(JSON.parse(request.data)).to.deep.equal({ otp: '[Filtered]', totp: '[Filtered]', code: 'SUMMER10', option: 'a' });
+    });
+
     it('reads counters and flags in form bodies, where every value is a string', async () => {
         const readable = {
             max_tokens: '10', token_count: '12', sessions: '3', tokens_used: '250',
