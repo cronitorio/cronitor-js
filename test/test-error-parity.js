@@ -1,5 +1,5 @@
 const chai = require('chai');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const nock = require('nock');
@@ -339,6 +339,69 @@ describe('Error Capture Parity', () => {
             for (const f of [envFrame, minFrame, wideColFrame]) expect(f).to.not.have.property('context_line');
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    it('reads source context only from regular source files of at most 10 MB that the stack names by absolute path', async function () {
+        this.timeout(10000);
+        capture.resetContextCache();
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronitor-ctx-'));
+        const at = (name) => path.join(tmpDir, name);
+        let fifoMade = false;
+        try {
+            fs.writeFileSync(at('real.js'), '// one\nconst REAL = 1;\n// three\n', 'utf8');
+            fs.writeFileSync(at('secret.txt'), 'first\nCANARY-linked-secret\nthird\n', 'utf8');
+            fs.writeFileSync(at('.env'), 'A=1\nSECRET=CANARY-dotenv\n', 'utf8');
+            fs.symlinkSync(at('real.js'), at('link-to-source.js'));
+            fs.symlinkSync(at('secret.txt'), at('link-to-text.js'));
+            fs.symlinkSync(at('.env'), at('link-to-env.js'));
+            fs.mkdirSync(at('directory.js'));
+            fs.writeFileSync(at('huge.js'), `// one\nconst CANARY_HUGE = 1;\n${`// ${'x'.repeat(96)}\n`.repeat(105000)}`, 'utf8');
+            expect(fs.statSync(at('huge.js')).size).to.be.above(10 * 1024 * 1024);
+            try {
+                execFileSync('mkfifo', [at('pipe.js')]);
+                fifoMade = true;
+            } catch (_) {
+                // no mkfifo on this system: the other cases still run
+            }
+
+            const names = ['real.js', 'link-to-source.js', 'link-to-text.js', 'link-to-env.js', 'directory.js', 'huge.js'];
+            if (fifoMade) names.push('pipe.js');
+            const frames = names.map((name) => ({ abs_path: at(name), lineno: 2, colno: 1 }));
+            frames.push({ abs_path: path.relative(process.cwd(), at('real.js')), lineno: 2, colno: 1 });
+            const event = { exception: { values: [{ stacktrace: { frames } }] } };
+
+            const finished = await Promise.race([
+                capture.enrichEventContextLines(event).then(() => true),
+                new Promise((resolve) => setTimeout(() => resolve(false), 5000)),
+            ]);
+            expect(finished, 'reading the source context came to an end').to.equal(true);
+
+            const lines = {};
+            frames.forEach((frame, i) => { lines[names[i] || 'relative path'] = frame.context_line; });
+            const expected = {
+                'real.js': 'const REAL = 1;',
+                'link-to-source.js': 'const REAL = 1;',
+                'link-to-text.js': undefined,
+                'link-to-env.js': undefined,
+                'directory.js': undefined,
+                'huge.js': undefined,
+                'relative path': undefined,
+            };
+            if (fifoMade) expected['pipe.js'] = undefined;
+            expect(lines).to.deep.equal(expected);
+            expect(JSON.stringify(event)).to.not.include('CANARY');
+        } finally {
+            if (fifoMade) {
+                // A reader that is still waiting for the pipe gets its end of file.
+                try {
+                    fs.closeSync(fs.openSync(at('pipe.js'), fs.constants.O_RDWR | fs.constants.O_NONBLOCK));
+                } catch (_) {
+                    // nothing was waiting
+                }
+            }
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+            capture.resetContextCache();
         }
     });
 
