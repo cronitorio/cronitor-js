@@ -6,6 +6,7 @@ const cronitor = Cronitor();
 export default {
     scheduled: cronitor.wrap(async function nightlySync(controller) {
         if (controller.cron === '0 0 * * *') throw new Error('sync failed');
+        cronitor.captureMessage('sync is slow', { level: 'warning' });
         return 'synced';
     }),
 };

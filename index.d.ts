@@ -93,8 +93,48 @@ declare namespace Cronitor {
         newSeries(): string;
 
         /**
+         * Set or clear the user attached to captured error events on the active scope.
+         */
+        setUser(user: User | null): void;
+
+        /**
+         * Set a tag on the active scope.
+         */
+        setTag(key: string, value: string | number | boolean): void;
+
+        /**
+         * Set multiple tags on the active scope.
+         */
+        setTags(tags: Record<string, string | number | boolean>): void;
+
+        /**
+         * Set or clear a named context object on the active scope.
+         */
+        setContext(name: string, context: Record<string, any> | null): void;
+
+        /**
+         * Set an extra value on the active scope.
+         */
+        setExtra(key: string, value: any): void;
+
+        /**
+         * Set multiple extra values on the active scope.
+         */
+        setExtras(extras: Record<string, any>): void;
+
+        /**
+         * Record a breadcrumb on the active scope.
+         */
+        addBreadcrumb(breadcrumb: Breadcrumb): void;
+
+        /**
+         * Run a sync or async callback in an isolated clone of the active scope.
+         */
+        withScope<T>(callback: (scope: Scope) => T): T;
+
+        /**
          * Capture an exception and send it to Cronitor Error Tracking.
-         * A value that is not an Error is sent as text, without a stack trace.
+         * A value that is not an Error is sent as a synthetic exception with the capture call-site stack trace.
          * Returns the event ID if queued, or null if not sent. Never throws.
          */
         captureException(error: unknown, options?: CaptureOptions): string | null;
@@ -110,6 +150,12 @@ declare namespace Cronitor {
          * Resolves true if drained, false on timeout. Never throws.
          */
         flush(timeoutMs?: number): Promise<boolean>;
+
+        /**
+         * Instrument an Express 4 or 5 app with per-request scope isolation and error capture.
+         * Call once after defining routes and before any custom error handlers.
+         */
+        setupExpressErrorHandler(app: ExpressLikeApp, options?: ExpressErrorHandlerOptions): void;
     }
 
     // Configuration
@@ -124,6 +170,26 @@ declare namespace Cronitor {
         ingestTimeout?: number;
         release?: string;
         captureExceptions?: boolean;
+        maxBreadcrumbs?: number;
+        beforeBreadcrumb?: (breadcrumb: Breadcrumb, hint?: BreadcrumbHint) => Breadcrumb | null;
+        breadcrumbs?: boolean | BreadcrumbsOptions;
+        captureUncaughtExceptions?: boolean;
+        captureUnhandledRejections?: boolean;
+        shutdownTimeout?: number;
+        /**
+         * Attach the call-site stack trace to `captureMessage` events. Default `false`.
+         * With a stack, Cronitor groups message events by the call site and not by the message text.
+         */
+        attachStacktrace?: boolean;
+        beforeSend?: (event: CaptureEvent, hint: EventHint) => CaptureEvent | null | Promise<CaptureEvent | null>;
+        ignoreErrors?: Array<string | RegExp>;
+        dedupe?: boolean;
+        /**
+         * Send personal data that the SDK collects on its own. Default `false`. While it is off, every value of a
+         * query string is replaced by `[Filtered]`, and so are the e-mail and IP addresses in console breadcrumbs.
+         * Integrations take it as the default for the personal data of a request (cookies, client address, body).
+         */
+        sendDefaultPii?: boolean;
     }
 
     interface ConfigOptions {
@@ -143,6 +209,109 @@ declare namespace Cronitor {
 
     type CaptureLevel = 'fatal' | 'critical' | 'error' | 'warning' | 'warn' | 'info' | 'debug';
 
+    type BreadcrumbLevel = CaptureLevel | 'log';
+
+    interface User {
+        id?: string | number;
+        email?: string;
+        username?: string;
+        ip_address?: string;
+        [key: string]: any;
+    }
+
+    interface Breadcrumb {
+        timestamp?: number;
+        type?: string;
+        category?: string;
+        level?: BreadcrumbLevel;
+        message?: string;
+        data?: Record<string, any>;
+    }
+
+    type BreadcrumbHint = Record<string, any>;
+
+    interface BreadcrumbsOptions {
+        console?: boolean;
+        http?: boolean;
+    }
+
+    interface Scope {
+        setUser(user: User | null): Scope;
+        setTag(key: string, value: string | number | boolean): Scope;
+        setTags(tags: Record<string, string | number | boolean>): Scope;
+        setContext(name: string, context: Record<string, any> | null): Scope;
+        setExtra(key: string, value: any): Scope;
+        setExtras(extras: Record<string, any>): Scope;
+        addBreadcrumb(breadcrumb: Breadcrumb): Scope;
+    }
+
+    interface EventHint {
+        originalException?: unknown;
+        event_id: string;
+    }
+
+    interface RequestEventData {
+        method?: string;
+        url?: string;
+        query_string?: string;
+        headers?: Record<string, string>;
+        cookies?: Record<string, string>;
+        data?: string;
+    }
+
+    /** Which request data an event carries. A key that is set wins over the client's `sendDefaultPii`. */
+    interface ExpressRequestDataOptions {
+        /** Request headers, credential headers and the URLs in header values filtered like the query string. Default `true`. */
+        headers?: boolean;
+        /** The `cookies` object and the `cookie` header, sensitive cookies filtered. Default: `sendDefaultPii`. */
+        cookies?: boolean;
+        /**
+         * The query string. Default `true`. Every value is replaced by `[Filtered]` and the names stay;
+         * with `sendDefaultPii` on, only the values of sensitive keys are replaced.
+         */
+        query?: boolean;
+        /** `req.body`, at most 10 KB, sensitive keys of JSON and form bodies filtered. Default: `sendDefaultPii`. */
+        body?: boolean;
+        /**
+         * `user.ip_address` and the headers that carry the address of the client or of proxies
+         * (`x-forwarded-for`, `forwarded`, `x-real-ip` and the like). Default: `sendDefaultPii`.
+         */
+        ip?: boolean;
+    }
+
+    interface ExpressErrorHandlerOptions {
+        /** Which errors are sent. Default: errors with no status or a status of 500 and above. */
+        shouldHandleError?: (error: any) => boolean;
+        /** `false` sends none of the request data. */
+        requestData?: ExpressRequestDataOptions | false;
+    }
+
+    interface ExpressLikeApp {
+        use: (...args: any[]) => any;
+    }
+
+    interface CaptureEvent {
+        event_id: string;
+        timestamp?: string;
+        platform?: string;
+        level?: string;
+        server_name?: string;
+        release?: string;
+        environment?: string;
+        transaction?: string;
+        request?: RequestEventData;
+        tags?: Record<string, string>;
+        extra?: Record<string, any>;
+        user?: User;
+        contexts?: Record<string, Record<string, any>>;
+        breadcrumbs?: Breadcrumb[];
+        fingerprint?: string[];
+        message?: { formatted: string };
+        exception?: { values: any[] };
+        sdk?: { name: string; version: string };
+        [key: string]: any;
+    }
+
     interface CaptureOptions {
         monitor?: string;
         series?: string;
@@ -151,6 +320,8 @@ declare namespace Cronitor {
         extra?: Record<string, any>;
         fingerprint?: string | string[];
         env?: string;
+        user?: User | null;
+        contexts?: Record<string, Record<string, any> | null>;
     }
 
     interface ApiConfig {

@@ -109,7 +109,7 @@ export default {
 
 ### Monitor Any Function
 
-Cronitor can wrap any function with telemetry pings. If the wrapped function throws or rejects, Cronitor sends a `fail` ping and captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`). The promise returned by the wrapper then rejects with the original error. Pass `{ rethrow: false }` to have it resolve with `undefined`.
+Cronitor can wrap any function with telemetry pings. The `fail` ping carries the text of the error as its message, and the `complete` ping the last 1600 characters of a string that the function returns; credentials in that text (the token after `Bearer` or `Basic`, the `user:password@` part of a URL, the value after a name such as `password` or `token`) are replaced by `[Filtered]`. If the wrapped function throws or rejects, Cronitor sends a `fail` ping and captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`). The promise returned by the wrapper then rejects with the original error. Pass `{ rethrow: false }` to have it resolve with `undefined`.
 
 ```javascript
 const cronitor = require('cronitor')('cronitor_api_key', {
@@ -190,7 +190,7 @@ monitor.ping();
 monitor.ping({
     state: 'run|complete|fail|ok', // run/complete|fail used to measure lifecycle of a job.
     env: '', // the environment this is running in (development, staging, production)
-    message: '', // optional message that will be displayed in alerts as well as monitor activity panel on your dashboard.
+    message: '', // optional message that will be displayed in alerts as well as monitor activity panel on your dashboard. Credentials in it are replaced by [Filtered], as in the text of an error event.
     metrics: {
         duration: 100,
         count: 4500,
@@ -207,7 +207,7 @@ monitor.ping({
 
 Cronitor captures exceptions and messages natively and sends them in the background without blocking or throwing into your application code.
 
-Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` (or `CRONITOR_INGEST_URL`) is the host that receives both telemetry pings and error events. It is optional and defaults to `https://cronitor.link`; set it to `https://eu.cronitor.link` to use the EU host. Error events are posted to `/e` on that host. An API key is not required for capture.
+Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` (or `CRONITOR_INGEST_URL`) is the host that receives both telemetry pings and error events. It is optional and defaults to `https://cronitor.link`; set it to `https://eu.cronitor.link` to use the EU host. Error events are posted to `/e` on that host. An API key is not required for capture. Without an API key no telemetry pings are sent: a job wrapped with `cronitor.wrap` then reports its errors only.
 
 ```javascript
 const cronitor = require('cronitor')({
@@ -258,7 +258,28 @@ monitor.captureException(new Error('order failed'));
 monitor.captureMessage('Import finished with warnings', { level: 'warning' });
 ```
 
-`captureException` and `captureMessage` return the event id string, or `null` if nothing was sent (for example when `ingestKey` is not configured, or when called without an error or message). A value that is not an `Error`, such as a string passed to `captureException` or thrown by a wrapped function, is sent as text without a stack trace. Events include `error.cause` chains, the members of an `AggregateError` (up to 10 errors per event), V8 stack frames with five lines of source context, hostname, release, and environment. Local variables are never sent. `fingerprint` accepts a string or an array of strings for custom grouping. Long values are cut: a fingerprint to 32 parts of 1,024 characters, `release` and `environment` to 255 characters, and an error name to 128.
+`captureException` and `captureMessage` return the event id string, or `null` if nothing was sent (for example when `ingestKey` is not configured, when an event matches `ignoreErrors`, or when called without an error or message). A value that is not an `Error`, such as a string or plain object passed to `captureException` or thrown by a wrapped function, is sent as a synthetic exception with the capture call-site stack trace. Events include `error.cause` chains, the members of an `AggregateError` (up to 6 errors per event), V8 stack frames with five lines of source context (read only from regular files with the extension of a source file, of at most 10 MB, that the stack names by absolute path), runtime/os/device/app/culture contexts, breadcrumbs, hostname, release, and environment. Local variables are never sent. In the text of an error or a message, three shapes of credential are replaced by `[Filtered]` before the event leaves the process: the token after `Bearer` or `Basic`, the `user:password@` part of a URL, and the value after a sensitive name (`password=...`, `api_key: ...`, `"token": "..."`). `ignoreErrors` sees the text as your program wrote it; `beforeSend` sees it scrubbed. `fingerprint` accepts a string or an array of strings for custom grouping. Long values are cut: a fingerprint to 32 parts of 1,024 characters, `release` and `environment` to 255 characters, and an error name to 128. An event is sent as at most 200 KB of JSON. A larger one is trimmed until it fits, in this order: source context around frames, the oldest breadcrumbs, `extra`, your named contexts, all contexts, all but the last 20 frames of each exception, the source line of each frame, and last the user and tags. `extra._trimmed` on the event says what was removed.
+
+When `ingestKey` is configured, Cronitor also records console and outgoing HTTP breadcrumbs (`breadcrumbs`, default `true`, or `{ console, http }`). A console breadcrumb holds the line and its arguments as your program wrote them, with two exceptions: in an object argument the value of a sensitive key (`password`, `token`, `apiKey` and the like) is replaced by `[Filtered]`, and so are the three shapes of credential described above in the text. E-mail addresses and IPv4 and IPv6 addresses in the line and in the text of its arguments are replaced by `[Filtered]` too (a four-part version number such as `120.0.0.0` has the shape of an address and is replaced with them). An HTTP breadcrumb holds the method, the URL without `user:password@`, the status code and the query string. In the query string every value is replaced by `[Filtered]` and the names stay (`email=[Filtered]&page=[Filtered]`). With `sendDefaultPii: true` in the client options (default `false`) the addresses in console breadcrumbs are sent as they were logged, and so are the values of a query string, except those of sensitive names (`token`, `key`, `code`, `signature` and the like). The text of an error or a message, your own breadcrumbs, tags, `extra` and the user are what your program chose to send: no address is replaced there. Cronitor also deduplicates consecutive identical events (`dedupe`, default `true`; the same failure in another run of a job, or for another monitor, is not a duplicate and is sent), and installs `uncaughtException` and `unhandledRejection` handlers (`captureUncaughtExceptions` and `captureUnhandledRejections`, both default `true`, flushing up to `shutdownTimeout` ms, default `2000`). Use `ignoreErrors` (array of strings or RegExps), `beforeBreadcrumb(crumb, hint)`, `maxBreadcrumbs` (default `100`), and `beforeSend(event, hint)` (sync or async; returning `null`, a non-object, or throwing drops the event, and so does a promise that has not settled after `ingestTimeout` ms) to filter or enrich events.
+
+`captureMessage` sends the message without a stack trace, and Cronitor groups message events by their text: the same message is one issue wherever it is sent from. Set `attachStacktrace: true` (default `false`) to attach the call-site stack to every message. Cronitor then groups message events by that stack and not by their text, so every message sent through one helper function (a logger, for example) becomes a single issue, and the same message sent from two places becomes two. Use `fingerprint` to choose the grouping yourself.
+
+### Scopes and context
+
+Attach user info, tags, extra data, named contexts, and breadcrumbs to the active scope with `setUser`, `setTag`, `setTags`, `setContext`, `setExtra`, `setExtras`, and `addBreadcrumb`. Use `withScope(fn)` to run sync or async work in an isolated clone of the active scope (`cronitor.wrap` runs each job invocation inside `withScope` automatically):
+
+```javascript
+cronitor.setTag('service', 'billing');
+
+await cronitor.withScope(async () => {
+    cronitor.setUser({ id: 'usr_42', email: 'ada@example.com' });
+    cronitor.setContext('order', { id: 'ord_99', total: 1995 });
+    cronitor.addBreadcrumb({ category: 'checkout', message: 'Charging card' });
+    cronitor.captureException(new Error('card declined'));
+});
+```
+
+The scope belongs to the process (and to the `withScope` block, wrapped job or incoming request it was set in), not to one client. In a process with more than one client, the user, tags, contexts and breadcrumbs set through one client are also on the events of the others. Uncaught exceptions and unhandled rejections are sent by every client that has the matching option (`captureUncaughtExceptions`, `captureUnhandledRejections`) on, and a console or HTTP breadcrumb passes through the `beforeBreadcrumb` of every client that records that kind of breadcrumb: it is dropped when one of them returns `null`.
 
 Call `await cronitor.flush(2000)` to wait for in-flight envelopes to settle (for example at the end of a serverless handler). `flush()` resolves to `true` if drained and `false` on timeout, and never throws. At most 64 events are sent at the same time; an event captured while 64 are waiting for a response is dropped, the capture call returns `null`, and a warning is logged. When an event cannot be sent (a connection error, a timeout, or a response that is not a success), one warning is logged with `console.warn`; later failures are silent until an event is sent successfully.
 
@@ -298,6 +319,43 @@ const cronitor = require('cronitor')('cronitor_api_key', {
 
 const job = cronitor.wrap('import-orders', importOrders, { captureExceptions: false });
 ```
+
+### Express
+
+Call `cronitor.setupExpressErrorHandler(app)` once after your routes and before any custom error handlers to isolate scopes per request, attach filtered request data and route transactions, and capture unhandled route errors (5xx or errors without a status by default):
+
+```javascript
+const express = require('express');
+const cronitor = require('cronitor')({ ingestKey: '<ingest_key>' });
+const app = express();
+app.get('/orders/:orderId', async (req, res) => { throw new Error('order failed'); });
+cronitor.setupExpressErrorHandler(app);
+app.use((err, req, res, next) => res.status(500).json({ error: err.message }));
+```
+
+Each event from a request carries the method, the URL, the route as `transaction`, and this request data:
+
+| `requestData` key | Default | What is sent |
+| --- | --- | --- |
+| `headers` | `true` | Request headers. The values of credential headers (`authorization`, `cookie`, `x-api-key`, and names with `token`, `secret`, `key`, `session` and the like) are replaced by `[Filtered]`. A URL in a header value (`Referer`, `X-Original-URL`, `Link` and the like) is filtered like the request URL: its query as described for `query`, and without `user:password@` and the fragment. |
+| `query` | `true` | The query string, with every value replaced by `[Filtered]`: the names stay (`email=[Filtered]&page=[Filtered]`), and so does a parameter without a value. With `sendDefaultPii: true` the values are sent, except those of sensitive keys (tokens, passwords, keys, and the one-time codes `code`, `otp` and `pin`). The path of the URL is not changed. |
+| `body` | `false` | `req.body` as your body parser left it, at most 10 KB. In JSON and form bodies the values of sensitive keys (passwords, tokens, keys, card numbers) are replaced by `[Filtered]`; other text is sent as it is. |
+| `cookies` | `false` | The `cookies` object, with the values of session and other sensitive cookies replaced by `[Filtered]`. When off, the `cookie` header is left out too. |
+| `ip` | `false` | `user.ip_address`, taken from `req.ip` (Express applies `trust proxy`), and the headers that carry the address of the client or of proxies: `x-forwarded-for`, `forwarded`, `x-real-ip`, `cf-connecting-ip`, `via` and the like. |
+
+Cookies, the client address and the request body are personal data, so they are off unless you ask for them. `sendDefaultPii: true` in the client options turns all three on, and it is the only way to send the values of a query string: `requestData.query` says whether the query string is sent at all. `requestData` in the handler options sets single keys and wins over `sendDefaultPii`: `requestData: { body: true }` sends the body and nothing else of the three, and `requestData: false` sends none of the five. If your code sets `ip_address: '{{auto}}'` with `setUser`, the address is filled in from the request unless `requestData.ip` is `false`. `shouldHandleError(error)` decides which errors are sent; by default those with no status or a status of 500 and above.
+
+```javascript
+const cronitor = require('cronitor')({ ingestKey: '<ingest_key>', sendDefaultPii: true });
+cronitor.setupExpressErrorHandler(app, {
+    requestData: { cookies: false, body: false },
+    shouldHandleError: (error) => !error.status || error.status >= 500,
+});
+```
+
+The request data is on events that are captured while the request is open. When the response has finished or the client has closed the connection, Cronitor lets go of the request: an error that a timer started inside the request reports later has no request data and no `transaction`. An error that Express passes to the error handler always has the data of its request.
+
+Express 4 and 5 are supported. Express 5 passes the rejection of an `async` handler, as in the example, to the error handlers. Express 4 does not: there the rejection is unhandled, Cronitor reports it with the request data, and Node ends the process as it does without Cronitor. On Express 4, catch the error in the handler and call `next(err)`.
 
 ### Managing Error Apps and Error Groups
 

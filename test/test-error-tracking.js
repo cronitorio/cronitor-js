@@ -1,4 +1,5 @@
 const chai = require('chai');
+const http = require('http');
 const nock = require('nock');
 const util = require('util');
 const zlib = require('zlib');
@@ -305,6 +306,99 @@ describe('Error Tracking', () => {
         });
     });
 
+    describe('A response without end', () => {
+        const TOTAL = 64 * 1024 * 1024;
+
+        // Answers every request with 64 MB, as fast as the client reads. Resolves, per request, with
+        // the bytes it could hand to the socket before the client hung up or the body was complete.
+        function startEndlessServer() {
+            const chunk = Buffer.alloc(1024 * 1024, 0x20);
+            const requests = [];
+            const server = http.createServer((req, res) => {
+                req.resume();
+                requests.push(new Promise((resolve) => {
+                    let written = 0;
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    const pump = () => {
+                        while (written < TOTAL && !res.destroyed) {
+                            written += chunk.length;
+                            if (!res.write(chunk)) {
+                                res.once('drain', pump);
+                                return;
+                            }
+                        }
+                        if (!res.destroyed) res.end();
+                    };
+                    res.on('close', () => resolve({ url: req.url.split('?')[0], written, complete: res.writableFinished }));
+                    pump();
+                }));
+            });
+            return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+                baseUrl: `http://127.0.0.1:${server.address().port}`,
+                requests,
+                close: () => new Promise((done) => { server.closeAllConnections(); server.close(done); }),
+            })));
+        }
+
+        async function silenced(fn) {
+            const lines = [];
+            const [originalWarn, originalError] = [console.warn, console.error];
+            console.warn = (...args) => { lines.push(args.join(' ')); };
+            console.error = (...args) => { lines.push(args.join(' ')); };
+            try {
+                await fn();
+            } finally {
+                console.warn = originalWarn;
+                console.error = originalError;
+            }
+            return lines;
+        }
+
+        it('stops reading the answer to an event after 64 KB', async function () {
+            this.timeout(20000);
+            nock.enableNetConnect('127.0.0.1');
+            const endless = await startEndlessServer();
+            try {
+                const client = Cronitor({ ingestKey: 'ing_key', ingestUrl: endless.baseUrl, breadcrumbs: false });
+                const lines = await silenced(async () => {
+                    client.captureMessage('to a host that does not stop talking');
+                    expect(await client.flush(15000)).to.equal(true);
+                });
+                const [request] = await Promise.all(endless.requests);
+                expect(request.url).to.equal('/e');
+                expect(request.complete).to.equal(false);
+                expect(request.written).to.be.below(TOTAL / 2);
+                expect(lines).to.have.lengthOf(1);
+                expect(lines[0]).to.include('could not send an envelope').and.include('maxContentLength');
+            } finally {
+                await endless.close();
+            }
+        });
+
+        it('stops reading the answer to a ping after 64 KB', async function () {
+            this.timeout(20000);
+            nock.enableNetConnect('127.0.0.1');
+            const endless = await startEndlessServer();
+            try {
+                const client = Cronitor('api_key', { ingestUrl: endless.baseUrl });
+                let sent;
+                const lines = await silenced(async () => {
+                    sent = await new client.Monitor('a-job').ping({ state: 'run' });
+                });
+                const [request] = await Promise.all(endless.requests);
+                expect(request.url).to.equal('/ping/api_key/a-job');
+                expect(request.complete).to.equal(false);
+                expect(request.written).to.be.below(TOTAL / 2);
+                expect(sent).to.equal(false);
+                expect(lines).to.have.lengthOf(1);
+                expect(lines[0]).to.include('Cronitor ping for monitor a-job failed').and.include('maxContentLength');
+                expect(lines[0]).to.not.include('api_key');
+            } finally {
+                await endless.close();
+            }
+        });
+    });
+
     describe('captureException & stack parsing', () => {
         it('captures error with stack frames, source context, and cause chain oldest-first', async () => {
             let capturedBody = null;
@@ -348,9 +442,20 @@ describe('Error Tracking', () => {
             expect(event.exception.values).to.have.lengthOf(2);
             expect(event.exception.values[0].type).to.eq('TypeError');
             expect(event.exception.values[0].value).to.eq('connection reset');
+            expect(event.exception.values[0].mechanism).to.deep.equal({
+                type: 'chained',
+                handled: true,
+                source: 'cause',
+                exception_id: 1,
+                parent_id: 0,
+            });
             expect(event.exception.values[1].type).to.eq('Error');
             expect(event.exception.values[1].value).to.eq('order import failed');
-            expect(event.exception.values[1].mechanism).to.deep.equal({ type: 'generic', handled: true });
+            expect(event.exception.values[1].mechanism).to.deep.equal({
+                type: 'generic',
+                handled: true,
+                exception_id: 0,
+            });
 
             const frames = event.exception.values[1].stacktrace.frames;
             expect(frames.length).to.be.above(0);
@@ -379,13 +484,13 @@ describe('Error Tracking', () => {
             await client.flush();
 
             expect(events[0].exception.values.map((value) => [value.type, value.value])).to.deep.equal([
+                ['RangeError', 'member two'],
                 ['Error', 'root of one'],
                 ['TypeError', 'member one'],
-                ['RangeError', 'member two'],
                 ['AggregateError', 'batch failed'],
             ]);
-            expect(events[1].exception.values).to.have.lengthOf(10);
-            expect(events[1].exception.values[9].value).to.eq('contains itself');
+            expect(events[1].exception.values).to.have.lengthOf(6);
+            expect(events[1].exception.values[5].value).to.eq('contains itself');
         });
 
         it('returns null when the error is missing and sends a synthetic exception for a non-Error value', async () => {
@@ -396,11 +501,11 @@ describe('Error Tracking', () => {
             expect(client.captureException({ code: 5 })).to.be.a('string');
             await client.flush();
 
-            expect(events.map((event) => event.exception.values)).to.deep.equal([[{
-                type: 'Error',
-                value: '{"code":5}',
-                mechanism: { type: 'generic', handled: true, synthetic: true },
-            }]]);
+            const ex = events[0].exception.values[0];
+            expect(ex.type).to.eq('Error');
+            expect(ex.value).to.eq('Object captured as exception with keys: code');
+            expect(ex.mechanism).to.deep.equal({ type: 'generic', handled: true, synthetic: true });
+            expect(ex.stacktrace.frames).to.be.an('array').and.not.empty;
         });
 
         it('caps fingerprint, release, environment and exception type', async () => {
@@ -418,7 +523,9 @@ describe('Error Tracking', () => {
             client.captureMessage('oversized env option', { fingerprint: big, env: big });
             await client.flush();
 
-            const [withError, withMessage] = events;
+            // The message has no source lines to read, so it can arrive before the error.
+            const withError = events.find((event) => event.exception);
+            const withMessage = events.find((event) => event.message);
             expect(withError.fingerprint.map((part) => part.length)).to.deep.equal(new Array(32).fill(1024));
             expect(withError.release).to.have.lengthOf(255);
             expect(withError.environment).to.have.lengthOf(255);
@@ -426,6 +533,56 @@ describe('Error Tracking', () => {
             expect(withMessage.fingerprint.map((part) => part.length)).to.deep.equal([1024]);
             expect(withMessage.environment).to.have.lengthOf(255);
             expect(JSON.stringify(withError).length).to.be.below(100 * 1024);
+        });
+
+        // The server puts an event in a queue message of at most 240 KiB and stores at most 256 KiB;
+        // what does not fit is stripped or dropped there without a trace.
+        it('trims an event to 200 KB of JSON, in the order source context, breadcrumbs, extra', () => {
+            expect(ingest.MAX_EVENT_BYTES).to.equal(200 * 1000);
+            const frames = () => Array.from({ length: 30 }, (_, i) => ({
+                filename: 'app.js', lineno: i + 1, context_line: 'c'.repeat(100), pre_context: ['p'.repeat(1000)], post_context: ['q'.repeat(1000)],
+            }));
+            const event = (sizes) => ({
+                event_id: 'c'.repeat(32),
+                user: { id: 'u1' },
+                tags: { plan: 'pro' },
+                extra: { blob: 'x'.repeat(sizes.extra) },
+                breadcrumbs: Array.from({ length: 50 }, (_, i) => ({ message: `crumb ${i} ${'b'.repeat(sizes.crumb)}` })),
+                exception: { values: [{ type: 'Error', value: 'big', stacktrace: { frames: frames() } }] },
+            });
+            const trim = (sizes) => {
+                const bytes = ingest.eventBytes(event(sizes));
+                return { bytes, decoded: JSON.parse(bytes.toString('utf8')) };
+            };
+
+            // 150 KB: sent whole.
+            const whole = trim({ extra: 50 * 1000, crumb: 500 });
+            expect(whole.decoded.extra).to.not.have.property('_trimmed');
+            expect(whole.decoded.breadcrumbs).to.have.lengthOf(50);
+
+            // 235 KB, under the old limit of 900 KB: the source context goes first, and that is enough.
+            const first = trim({ extra: 150 * 1000, crumb: 500 });
+            expect(first.bytes.length).to.be.at.most(200 * 1000);
+            expect(first.decoded.extra._trimmed).to.equal('source context dropped: event over 200 KB');
+            expect(first.decoded.exception.values[0].stacktrace.frames[0]).to.not.have.property('pre_context');
+            expect(first.decoded.exception.values[0].stacktrace.frames[0].context_line).to.have.lengthOf(100);
+            expect(first.decoded.breadcrumbs).to.have.lengthOf(50);
+            expect(first.decoded.extra.blob).to.have.lengthOf(150 * 1000);
+
+            // Then the oldest breadcrumbs: the newest that fit are kept.
+            const second = trim({ extra: 150 * 1000, crumb: 4000 });
+            expect(second.bytes.length).to.be.at.most(200 * 1000);
+            expect(second.decoded.extra._trimmed).to.equal('source context dropped; oldest breadcrumbs dropped: event over 200 KB');
+            expect(second.decoded.breadcrumbs.length).to.be.within(1, 49);
+            expect(second.decoded.breadcrumbs[second.decoded.breadcrumbs.length - 1].message).to.match(/^crumb 49 /);
+            expect(second.decoded.extra.blob).to.have.lengthOf(150 * 1000);
+
+            // Then extra. User and tags are the last to go and are still there.
+            const third = trim({ extra: 400 * 1000, crumb: 500 });
+            expect(third.bytes.length).to.be.at.most(200 * 1000);
+            expect(third.decoded.extra).to.deep.equal({ _trimmed: 'source context dropped; oldest breadcrumbs dropped; extra dropped: event over 200 KB' });
+            expect(third.decoded.user).to.deep.equal({ id: 'u1' });
+            expect(third.decoded.tags).to.deep.equal({ plan: 'pro' });
         });
 
         it('trims oversized events without mutating the caller object', () => {
@@ -458,6 +615,36 @@ describe('Error Tracking', () => {
     });
 
     describe('captureMessage & Monitor bindings', () => {
+        // F7: the server groups an event with frames by its frames, and an event without them by its
+        // message. With the stack attached by default, every message sent through one logging helper
+        // landed in one group and the same message from two call sites in two.
+        it('sends no stack with a message by default, and the call-site stack with attachStacktrace: true', async () => {
+            const events = collectEvents(4);
+            const helper = (client, text) => client.captureMessage(text, { level: 'warning' });
+
+            const byDefault = Cronitor('api_key', { ingestKey: 'ing_key', dedupe: false });
+            helper(byDefault, 'disk usage above 90%');
+            (function otherCallSite() { byDefault.captureMessage('disk usage above 90%', { level: 'warning' }); })();
+            await byDefault.flush();
+            const withStack = Cronitor('api_key', { ingestKey: 'ing_key', dedupe: false, attachStacktrace: true });
+            helper(withStack, 'disk usage above 90%');
+            helper(withStack, 'cache warm-up skipped');
+            await withStack.flush();
+
+            expect(events).to.have.lengthOf(4);
+            for (const event of events.slice(0, 2)) {
+                expect(event.message).to.deep.equal({ formatted: 'disk usage above 90%' });
+                expect(event).to.not.have.property('exception');
+                expect(event).to.not.have.property('stacktrace');
+                expect(event).to.not.have.property('threads');
+            }
+            for (const event of events.slice(2)) {
+                const [value] = event.exception.values;
+                expect(value.mechanism).to.deep.equal({ type: 'generic', handled: true, synthetic: true });
+                expect(value.stacktrace.frames[value.stacktrace.frames.length - 1].function).to.equal('helper');
+            }
+        });
+
         it('sends message event with fingerprint string coerced to array and no exception field', async () => {
             let capturedBody = null;
             const scope = nock('https://cronitor.link')
@@ -470,6 +657,7 @@ describe('Error Tracking', () => {
             const client = Cronitor('api_key', {
                 ingestKey: 'ing_key',
                 environment: 'production',
+                attachStacktrace: false,
             });
             const monitor = new client.Monitor('nightly-job');
 
@@ -549,6 +737,50 @@ describe('Error Tracking', () => {
                 type: 'cronitor.wrap',
                 handled: false,
             });
+        });
+
+        it('sends an event for every failed run of a job that fails the same way each time', async () => {
+            const failSeries = [];
+            nock('https://cronitor.link')
+                .get('/ping/api_key/repeat-job')
+                .query(true)
+                .times(6)
+                .reply(function (uri) {
+                    const params = new URL(uri, 'https://cronitor.link').searchParams;
+                    if (params.get('state') === 'fail') failSeries.push(params.get('series'));
+                    return [200, 'ok'];
+                });
+            const events = collectEvents(3);
+
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
+            function importRows() { throw new Error('nightly import failed'); }
+            const job = client.wrap('repeat-job', async () => importRows(), { rethrow: false });
+            for (let run = 0; run < 3; run += 1) {
+                await job();
+            }
+            await client.flush();
+
+            expect(new Set(failSeries).size).to.equal(3);
+            expect(events.map((event) => event.tags['cronitor.series'])).to.deep.equal(failSeries);
+            expect(events.map((event) => event.exception.values[0].value)).to.deep.equal(Array(3).fill('nightly import failed'));
+        });
+
+        it('still sends one event for the same error captured twice in a row within one run', async () => {
+            nock('https://cronitor.link').get('/ping/api_key/one-run-job').query(true).times(2).reply(200, 'ok');
+            const events = collectEvents(2);
+
+            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
+            const ids = [];
+            await client.wrap('one-run-job', async () => {
+                for (let i = 0; i < 2; i += 1) {
+                    ids.push(client.captureException(new Error('row rejected')));
+                }
+            })();
+            await client.flush();
+
+            expect(ids[0]).to.be.a('string');
+            expect(ids[1]).to.equal(null);
+            expect(events).to.have.lengthOf(1);
         });
 
         it('rejects with the original error by default', async () => {
@@ -654,7 +886,7 @@ describe('Error Tracking', () => {
                     return {};
                 });
 
-            const client = Cronitor('api_key', { ingestKey: 'ing_key' });
+            const client = Cronitor('api_key', { ingestKey: 'ing_key', dedupe: false });
             const boom = new Error('fails in the inner job');
             const inner = client.wrap('inner-job', () => { throw boom; });
             const outer = client.wrap('outer-job', () => inner());
@@ -731,10 +963,11 @@ describe('Error Tracking', () => {
             await client.wrap('string-job', () => Promise.reject('disk full'), { rethrow: false })();
             await client.wrap('string-job', () => Promise.reject(), { rethrow: false })();
 
-            expect(events.map((event) => event.exception.values)).to.deep.equal([
+            expect(events.map((event) => event.exception.values.map(({ type, value, mechanism }) => ({ type, value, mechanism })))).to.deep.equal([
                 [{ type: 'Error', value: 'disk full', mechanism: { type: 'cronitor.wrap', handled: false, synthetic: true } }],
                 [{ type: 'Error', value: 'undefined', mechanism: { type: 'cronitor.wrap', handled: false, synthetic: true } }],
             ]);
+            expect(events[0].exception.values[0].stacktrace.frames).to.be.an('array').and.not.empty;
         });
 
         it('respects per-call captureExceptions: false', async () => {
@@ -1057,6 +1290,43 @@ describe('Error Tracking', () => {
             }
             expect(caught).to.be.instanceOf(Cronitor.MonitorNotCreated);
             expect(scope.isDone()).to.be.true;
+        });
+
+        it('sends no ping without an API key: a wrapped job reports its error only', async () => {
+            delete process.env.CRONITOR_API_KEY;
+            nock.enableNetConnect('127.0.0.1');
+            const requests = [];
+            const server = http.createServer((req, res) => {
+                requests.push(`${req.method} ${req.url.split('?')[0]}`);
+                req.resume();
+                req.on('end', () => res.end('{}'));
+            });
+            await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+            const errorLines = [];
+            const originalError = console.error;
+            console.error = (...args) => { errorLines.push(args.join(' ')); };
+            try {
+                const client = Cronitor({ ingestKey: 'ing_abc123', ingestUrl: `http://127.0.0.1:${server.address().port}`, breadcrumbs: false });
+                expect(client._api.key).to.not.be.ok;
+
+                const failing = client.wrap('canary-job', () => { throw new Error('token=CANARY-in-ping'); }, { rethrow: false });
+                await failing();
+                const passing = client.wrap('canary-job', () => 'CANARY-return-value');
+                expect(await passing()).to.equal('CANARY-return-value');
+                await client.flush();
+                expect(requests).to.deep.equal(['POST /e']);
+                expect(errorLines).to.deep.equal([]);
+
+                // A ping that the program asks for itself is not sent either, and says why, once.
+                expect(await new client.Monitor('canary-job').ping({ state: 'run' })).to.equal(false);
+                expect(await new client.Monitor('other-job').ping({ message: 'CANARY-message' })).to.equal(false);
+                expect(requests).to.deep.equal(['POST /e']);
+                expect(errorLines).to.have.lengthOf(1);
+                expect(errorLines[0]).to.include('No API key');
+            } finally {
+                console.error = originalError;
+                await new Promise((resolve) => server.close(resolve));
+            }
         });
     });
 
