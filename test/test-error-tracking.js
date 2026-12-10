@@ -306,6 +306,99 @@ describe('Error Tracking', () => {
         });
     });
 
+    describe('A response without end', () => {
+        const TOTAL = 64 * 1024 * 1024;
+
+        // Answers every request with 64 MB, as fast as the client reads. Resolves, per request, with
+        // the bytes it could hand to the socket before the client hung up or the body was complete.
+        function startEndlessServer() {
+            const chunk = Buffer.alloc(1024 * 1024, 0x20);
+            const requests = [];
+            const server = http.createServer((req, res) => {
+                req.resume();
+                requests.push(new Promise((resolve) => {
+                    let written = 0;
+                    res.writeHead(200, { 'Content-Type': 'text/plain' });
+                    const pump = () => {
+                        while (written < TOTAL && !res.destroyed) {
+                            written += chunk.length;
+                            if (!res.write(chunk)) {
+                                res.once('drain', pump);
+                                return;
+                            }
+                        }
+                        if (!res.destroyed) res.end();
+                    };
+                    res.on('close', () => resolve({ url: req.url.split('?')[0], written, complete: res.writableFinished }));
+                    pump();
+                }));
+            });
+            return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
+                baseUrl: `http://127.0.0.1:${server.address().port}`,
+                requests,
+                close: () => new Promise((done) => { server.closeAllConnections(); server.close(done); }),
+            })));
+        }
+
+        async function silenced(fn) {
+            const lines = [];
+            const [originalWarn, originalError] = [console.warn, console.error];
+            console.warn = (...args) => { lines.push(args.join(' ')); };
+            console.error = (...args) => { lines.push(args.join(' ')); };
+            try {
+                await fn();
+            } finally {
+                console.warn = originalWarn;
+                console.error = originalError;
+            }
+            return lines;
+        }
+
+        it('stops reading the answer to an event after 64 KB', async function () {
+            this.timeout(20000);
+            nock.enableNetConnect('127.0.0.1');
+            const endless = await startEndlessServer();
+            try {
+                const client = Cronitor({ ingestKey: 'ing_key', ingestUrl: endless.baseUrl, breadcrumbs: false });
+                const lines = await silenced(async () => {
+                    client.captureMessage('to a host that does not stop talking');
+                    expect(await client.flush(15000)).to.equal(true);
+                });
+                const [request] = await Promise.all(endless.requests);
+                expect(request.url).to.equal('/e');
+                expect(request.complete).to.equal(false);
+                expect(request.written).to.be.below(TOTAL / 2);
+                expect(lines).to.have.lengthOf(1);
+                expect(lines[0]).to.include('could not send an envelope').and.include('maxContentLength');
+            } finally {
+                await endless.close();
+            }
+        });
+
+        it('stops reading the answer to a ping after 64 KB', async function () {
+            this.timeout(20000);
+            nock.enableNetConnect('127.0.0.1');
+            const endless = await startEndlessServer();
+            try {
+                const client = Cronitor('api_key', { ingestUrl: endless.baseUrl });
+                let sent;
+                const lines = await silenced(async () => {
+                    sent = await new client.Monitor('a-job').ping({ state: 'run' });
+                });
+                const [request] = await Promise.all(endless.requests);
+                expect(request.url).to.equal('/ping/api_key/a-job');
+                expect(request.complete).to.equal(false);
+                expect(request.written).to.be.below(TOTAL / 2);
+                expect(sent).to.equal(false);
+                expect(lines).to.have.lengthOf(1);
+                expect(lines[0]).to.include('Cronitor ping for monitor a-job failed').and.include('maxContentLength');
+                expect(lines[0]).to.not.include('api_key');
+            } finally {
+                await endless.close();
+            }
+        });
+    });
+
     describe('captureException & stack parsing', () => {
         it('captures error with stack frames, source context, and cause chain oldest-first', async () => {
             let capturedBody = null;

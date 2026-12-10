@@ -244,7 +244,7 @@ describe('Telemetry API', () => {
 
                 expect(pingStub).to.be.calledWith(
                     monitor._api.pingUrl(monitor.key),
-                    { timeout: 5000, params, paramsSerializer: sinon.match.any });
+                    { timeout: 5000, maxContentLength: 65536, params, paramsSerializer: sinon.match.any });
                 done();
             });
         });
