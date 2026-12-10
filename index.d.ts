@@ -180,7 +180,7 @@ declare namespace Cronitor {
         dedupe?: boolean;
         /**
          * Send personal data that the SDK collects on its own. Default `false`. While it is off, every value of a
-         * query string is replaced by `[Filtered]`.
+         * query string is replaced by `[Filtered]`, and so are the e-mail and IP addresses in console breadcrumbs.
          * Integrations take it as the default for the personal data of a request (cookies, client address, body).
          */
         sendDefaultPii?: boolean;

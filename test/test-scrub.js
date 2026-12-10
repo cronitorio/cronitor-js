@@ -118,6 +118,72 @@ describe('Secrets in text', () => {
         });
     });
 
+    describe('maskAddresses', () => {
+        const { maskAddresses } = scrub;
+
+        it('replaces e-mail addresses', () => {
+            expect(maskAddresses('mail ada@example.test and Bob.Smith+tag@mail.example.co.uk.'))
+                .to.equal('mail [Filtered] and [Filtered].');
+            expect(maskAddresses('<ada_l-1%x@sub-domain.example.org>, "b@c.io"; to=x.y@z.dev'))
+                .to.equal('<[Filtered]>, "[Filtered]"; to=[Filtered]');
+        });
+
+        it('replaces IPv4 addresses', () => {
+            expect(maskAddresses('from 203.0.113.10:8080 and 10.0.0.1, 127.0.0.1. Then ip=192.168.1.20'))
+                .to.equal('from [Filtered]:8080 and [Filtered], [Filtered]. Then ip=[Filtered]');
+            // A four-part version number has the shape of an address: accepted.
+            expect(maskAddresses('Chrome/120.0.0.0 Safari')).to.equal('Chrome/[Filtered] Safari');
+        });
+
+        it('replaces IPv6 addresses', () => {
+            expect(maskAddresses('link fe80::1 and 2001:db8::8a2e:370:7334, full 2001:0db8:85a3:0000:0000:8a2e:0370:7334'))
+                .to.equal('link [Filtered] and [Filtered], full [Filtered]');
+            expect(maskAddresses('listening on [::1]:3000 and (::1) and ::1')).to.equal('listening on [[Filtered]]:3000 and ([Filtered]) and [Filtered]');
+            expect(maskAddresses('connect to 2001:db8::1: timed out, from:fe80::2 via ::ffff:192.0.2.1'))
+                .to.equal('connect to [Filtered]: timed out, from:[Filtered] via ::ffff:[Filtered]');
+        });
+
+        it('leaves what only looks like an address', () => {
+            const kept = [
+                'at 12:34:56 and 2026-12-10T12:34:56.789Z',
+                'Foo::Bar, ActiveRecord::Base, Dead::Beef, std::vector, Cafe::Bad.new',
+                'version 1.2.3 and v1.2.3.4 and 1.2.3.4.5 and 999.1.1.1 and 1.2.3',
+                'user@ and @host and user@localhost and a @ b',
+                'cronitor@3.0.0, @scope/pkg@1.2.3, lodash@^4.17.21',
+                'mac aa:bb:cc:dd:ee:ff, ratio 16:9, {a:1,b:2}, 10:30',
+                'a::b, ::, :::, x::1y, Foo::1',
+                '[Filtered] stays [Filtered]',
+                '', 'plain text',
+            ];
+            for (const text of kept) {
+                expect(maskAddresses(text), text).to.equal(text);
+            }
+            expect(maskAddresses(undefined)).to.equal(undefined);
+        });
+
+        it('reads 100 KB of hostile text in linear time', () => {
+            const size = 100 * 1000;
+            expectLinear(maskAddresses, [
+                '@'.repeat(size),
+                'a@'.repeat(size / 2),
+                `${'a'.repeat(size)}@`,
+                `@${'a'.repeat(size)}`,
+                `${'a'.repeat(size / 2)}@${'b.'.repeat(size / 4)}`,
+                'ab@cd.'.repeat(size / 6),
+                'a.b@c.de '.repeat(size / 9),
+                '1.'.repeat(size / 2),
+                '1.2.3.'.repeat(size / 6),
+                '255.255.255.255 '.repeat(size / 16),
+                '9'.repeat(size),
+                ':'.repeat(size),
+                'a:'.repeat(size / 2),
+                'f:f:f:f:f:f:f:'.repeat(size / 14),
+                '::1 '.repeat(size / 4),
+                `${'f'.repeat(size)}::1`,
+            ]);
+        });
+    });
+
     describe('filterQueryString', () => {
         const { filterQueryString } = scrub;
 
@@ -356,7 +422,7 @@ describe('Secrets in text', () => {
                 'token: [Filtered] and kept',
                 'password = [Filtered] api_key= [Filtered]',
                 'charge failed Error: db said password=[Filtered]',
-                'order 7 for ada@example.test took 12:34:56, note: kept',
+                'order 7 for [Filtered] took 12:34:56, note: kept',
             ]);
             expect(crumbs[0].data.arguments).to.deep.equal([crumbs[0].message]);
             expect(crumbs[1].data.arguments).to.deep.equal(['token:', '[Filtered]', 'and', 'kept']);
@@ -364,6 +430,66 @@ describe('Secrets in text', () => {
             expect(crumbs[3].data.arguments[1].message).to.equal('db said password=[Filtered]');
             expect(crumbs[3].data.arguments[1].stack).to.include('Error: db said password=[Filtered]');
             expect(JSON.stringify(crumbs)).to.not.include('CANARY');
+        });
+
+        const logPersonalData = () => {
+            console.log('signed in ada@example.test from 203.0.113.10 at 12:34:56 with cronitor@3.0.0');
+            console.info('lookup', { email: 'bob@example.test', ip: '2001:db8::8a2e:370:7334', note: 'kept', count: 3 }, ['carol@example.test']);
+            console.error('mail failed', new Error('550 no such user dave@example.test'));
+        };
+
+        it('masks e-mail and IP addresses in console breadcrumbs by default', async () => {
+            const crumbs = await consoleCrumbs(logPersonalData);
+
+            expect(crumbs.map((crumb) => crumb.message)).to.deep.equal([
+                'signed in [Filtered] from [Filtered] at 12:34:56 with cronitor@3.0.0',
+                'lookup [object Object] [Filtered]',
+                'mail failed Error: 550 no such user [Filtered]',
+            ]);
+            expect(crumbs[0].data.arguments).to.deep.equal([crumbs[0].message]);
+            expect(crumbs[1].data.arguments).to.deep.equal(['lookup', { email: '[Filtered]', ip: '[Filtered]', note: 'kept', count: 3 }, ['[Filtered]']]);
+            expect(crumbs[2].data.arguments[1].message).to.equal('550 no such user [Filtered]');
+            expect(crumbs[2].data.arguments[1].stack).to.include('Error: 550 no such user [Filtered]');
+            expect(JSON.stringify(crumbs)).to.not.include('example.test');
+        });
+
+        it('sends console breadcrumbs with their addresses when sendDefaultPii is on', async () => {
+            const crumbs = await consoleCrumbs(logPersonalData, { sendDefaultPii: true });
+
+            expect(crumbs.map((crumb) => crumb.message)).to.deep.equal([
+                'signed in ada@example.test from 203.0.113.10 at 12:34:56 with cronitor@3.0.0',
+                'lookup [object Object] carol@example.test',
+                'mail failed Error: 550 no such user dave@example.test',
+            ]);
+            expect(crumbs[1].data.arguments).to.deep.equal(['lookup', { email: 'bob@example.test', ip: '2001:db8::8a2e:370:7334', note: 'kept', count: 3 }, ['carol@example.test']]);
+            expect(crumbs[2].data.arguments[1].message).to.equal('550 no such user dave@example.test');
+        });
+
+        it('masks no address in what the program chose to send: errors, messages, its own breadcrumbs, tags, extra and user', async () => {
+            const events = collectEvents(2);
+            const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: { console: true, http: false }, dedupe: false });
+            await client.withScope(async () => {
+                client.setUser({ email: 'ada@example.test', ip_address: '203.0.113.10' });
+                client.setTag('customer', 'bob@example.test');
+                client.setExtra('peer', '2001:db8::1');
+                client.addBreadcrumb({ category: 'console', message: 'own breadcrumb for carol@example.test', data: { arguments: ['from 10.0.0.1'] } });
+                client.captureException(new Error('no mailbox for dave@example.test at 198.51.100.7'));
+                client.captureMessage('invoice sent to erin@example.test');
+                await client.flush();
+            });
+
+            expect(events).to.have.lengthOf(2);
+            const error = events.find((event) => event.exception);
+            const message = events.find((event) => event.message);
+            expect(error.exception.values[0].value).to.equal('no mailbox for dave@example.test at 198.51.100.7');
+            expect(message.message.formatted).to.equal('invoice sent to erin@example.test');
+            for (const event of events) {
+                expect(event.user).to.deep.equal({ email: 'ada@example.test', ip_address: '203.0.113.10' });
+                expect(event.tags).to.deep.equal({ customer: 'bob@example.test' });
+                expect(event.extra).to.deep.equal({ peer: '2001:db8::1' });
+                expect(event.breadcrumbs[0]).to.include({ message: 'own breadcrumb for carol@example.test' });
+                expect(event.breadcrumbs[0].data).to.deep.equal({ arguments: ['from 10.0.0.1'] });
+            }
         });
 
         // Makes three outgoing calls and returns the data of their breadcrumbs, with the base URL.
