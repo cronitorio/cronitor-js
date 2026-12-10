@@ -172,6 +172,12 @@ describe('Telemetry API', () => {
 });
 
 describe('Monitor', () => {
+    // Every client sets Monitor._api, so the last client of another test file would be used here.
+    // That can be a client without an API key, which sends no pings.
+    beforeEach(() => {
+        Monitor._api = cronitor._api;
+    });
+
     afterEach(() => {
         sinon.restore();
     });

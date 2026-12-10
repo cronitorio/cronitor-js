@@ -1,4 +1,5 @@
 const chai = require('chai');
+const http = require('http');
 const nock = require('nock');
 const util = require('util');
 const zlib = require('zlib');
@@ -1196,6 +1197,43 @@ describe('Error Tracking', () => {
             }
             expect(caught).to.be.instanceOf(Cronitor.MonitorNotCreated);
             expect(scope.isDone()).to.be.true;
+        });
+
+        it('sends no ping without an API key: a wrapped job reports its error only', async () => {
+            delete process.env.CRONITOR_API_KEY;
+            nock.enableNetConnect('127.0.0.1');
+            const requests = [];
+            const server = http.createServer((req, res) => {
+                requests.push(`${req.method} ${req.url.split('?')[0]}`);
+                req.resume();
+                req.on('end', () => res.end('{}'));
+            });
+            await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+            const errorLines = [];
+            const originalError = console.error;
+            console.error = (...args) => { errorLines.push(args.join(' ')); };
+            try {
+                const client = Cronitor({ ingestKey: 'ing_abc123', ingestUrl: `http://127.0.0.1:${server.address().port}`, breadcrumbs: false });
+                expect(client._api.key).to.not.be.ok;
+
+                const failing = client.wrap('canary-job', () => { throw new Error('token=CANARY-in-ping'); }, { rethrow: false });
+                await failing();
+                const passing = client.wrap('canary-job', () => 'CANARY-return-value');
+                expect(await passing()).to.equal('CANARY-return-value');
+                await client.flush();
+                expect(requests).to.deep.equal(['POST /e']);
+                expect(errorLines).to.deep.equal([]);
+
+                // A ping that the program asks for itself is not sent either, and says why, once.
+                expect(await new client.Monitor('canary-job').ping({ state: 'run' })).to.equal(false);
+                expect(await new client.Monitor('other-job').ping({ message: 'CANARY-message' })).to.equal(false);
+                expect(requests).to.deep.equal(['POST /e']);
+                expect(errorLines).to.have.lengthOf(1);
+                expect(errorLines[0]).to.include('No API key');
+            } finally {
+                console.error = originalError;
+                await new Promise((resolve) => server.close(resolve));
+            }
         });
     });
 

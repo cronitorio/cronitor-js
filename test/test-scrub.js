@@ -3,6 +3,7 @@ const http = require('http');
 const nock = require('nock');
 const zlib = require('zlib');
 const Cronitor = require('../lib/cronitor');
+const Monitor = require('../lib/monitor');
 const capture = require('../lib/capture');
 const scrub = require('../lib/scrub');
 
@@ -151,7 +152,10 @@ describe('Secrets in text', () => {
         const SECRET_TEXT = 'charge failed: token=CANARY-token Bearer CANARY-bearer https://app:CANARY-userinfo@pay.example.test/v1 for ada@example.test';
         const CLEAN_TEXT = 'charge failed: token=[Filtered] Bearer [Filtered] https://[Filtered]@pay.example.test/v1 for ada@example.test';
 
+        let previousMonitorApi;
+
         beforeEach(() => {
+            previousMonitorApi = Monitor._api;
             capture.resetDefaultScope();
             nock.disableNetConnect();
         });
@@ -160,6 +164,7 @@ describe('Secrets in text', () => {
             capture.resetDefaultScope();
             nock.cleanAll();
             nock.enableNetConnect();
+            Monitor._api = previousMonitorApi;
         });
 
         it('scrubs the value of an exception and of its causes', async () => {

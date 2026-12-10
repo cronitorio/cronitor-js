@@ -207,7 +207,7 @@ monitor.ping({
 
 Cronitor captures exceptions and messages natively and sends them in the background without blocking or throwing into your application code.
 
-Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` (or `CRONITOR_INGEST_URL`) is the host that receives both telemetry pings and error events. It is optional and defaults to `https://cronitor.link`; set it to `https://eu.cronitor.link` to use the EU host. Error events are posted to `/e` on that host. An API key is not required for capture.
+Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` (or `CRONITOR_INGEST_URL`) is the host that receives both telemetry pings and error events. It is optional and defaults to `https://cronitor.link`; set it to `https://eu.cronitor.link` to use the EU host. Error events are posted to `/e` on that host. An API key is not required for capture. Without an API key no telemetry pings are sent: a job wrapped with `cronitor.wrap` then reports its errors only.
 
 ```javascript
 const cronitor = require('cronitor')({
