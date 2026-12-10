@@ -185,6 +185,70 @@ describe('Secrets in text', () => {
             expect(events).to.have.lengthOf(1);
         });
 
+        // Runs fn with the console silent and returns the console breadcrumbs of a message sent after it.
+        async function consoleCrumbs(fn, clientOptions = {}) {
+            const events = collectEvents(1);
+            const client = Cronitor(Object.assign({ ingestKey: 'ing_key', breadcrumbs: { console: true, http: false }, dedupe: false }, clientOptions));
+            await client.withScope(async () => {
+                const [origErr, origOut] = [process.stderr.write, process.stdout.write];
+                process.stderr.write = () => true;
+                process.stdout.write = () => true;
+                try {
+                    fn();
+                } finally {
+                    process.stderr.write = origErr;
+                    process.stdout.write = origOut;
+                }
+                client.captureMessage('after the console calls');
+                await client.flush();
+            });
+            expect(events).to.have.lengthOf(1);
+            return events[0].breadcrumbs.filter((crumb) => crumb.category === 'console');
+        }
+
+        it('filters the object arguments of a console breadcrumb by key name', async () => {
+            const crumbs = await consoleCrumbs(() => {
+                console.info('structured line', {
+                    password: 'CANARY-password', apiKey: 'CANARY-key', 'x-auth-token': 'CANARY-header', pin: 1234,
+                    session: { id: 'CANARY-nested' }, tokens: ['CANARY-array'],
+                    note: 'kept', author: 'ada', keyword: 'shoes', count: 3, is_private: true, token: null,
+                });
+                console.log([{ password: 'CANARY-in-array' }], new Map([['password', 'CANARY-map']]));
+            });
+
+            expect(crumbs[0].message).to.equal('structured line [object Object]');
+            expect(crumbs[0].data.arguments).to.deep.equal(['structured line', {
+                password: '[Filtered]', apiKey: '[Filtered]', 'x-auth-token': '[Filtered]', pin: '[Filtered]',
+                session: '[Filtered]', tokens: '[Filtered]',
+                note: 'kept', author: 'ada', keyword: 'shoes', count: 3, is_private: true, token: null,
+            }]);
+            expect(JSON.stringify(crumbs)).to.not.include('CANARY');
+        });
+
+        it('scrubs the text of a console breadcrumb and of its string and error arguments', async () => {
+            const crumbs = await consoleCrumbs(() => {
+                console.warn('calling https://app:CANARY-userinfo@pay.example.test/v1?token=CANARY-query with Bearer CANARY-bearer');
+                console.log('token:', 'CANARY-next-argument', 'and', 'kept');
+                console.log('password =', 12345678, 'api_key=', 'CANARY-after-equals');
+                console.error('charge failed', new Error('db said password=CANARY-error'));
+                console.log('order 7 for ada@example.test took 12:34:56, note: kept');
+            });
+
+            expect(crumbs.map((crumb) => crumb.message)).to.deep.equal([
+                'calling https://[Filtered]@pay.example.test/v1?token=[Filtered] with Bearer [Filtered]',
+                'token: [Filtered] and kept',
+                'password = [Filtered] api_key= [Filtered]',
+                'charge failed Error: db said password=[Filtered]',
+                'order 7 for ada@example.test took 12:34:56, note: kept',
+            ]);
+            expect(crumbs[0].data.arguments).to.deep.equal([crumbs[0].message]);
+            expect(crumbs[1].data.arguments).to.deep.equal(['token:', '[Filtered]', 'and', 'kept']);
+            expect(crumbs[2].data.arguments).to.deep.equal(['password =', '[Filtered]', 'api_key=', '[Filtered]']);
+            expect(crumbs[3].data.arguments[1].message).to.equal('db said password=[Filtered]');
+            expect(crumbs[3].data.arguments[1].stack).to.include('Error: db said password=[Filtered]');
+            expect(JSON.stringify(crumbs)).to.not.include('CANARY');
+        });
+
         it('keeps a value within its length limit when the scrubbed text is longer', async () => {
             const events = collectEvents(1);
             const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
