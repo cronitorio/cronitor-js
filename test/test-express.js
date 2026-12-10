@@ -492,6 +492,50 @@ describe('Express integration', () => {
         });
     });
 
+    it('reads counters and flags in form bodies, where every value is a string', async () => {
+        const readable = {
+            max_tokens: '10', token_count: '12', sessions: '3', tokens_used: '250',
+            is_private: 'true', has_password: 'false', feature_enabled: 'on', pin: 'true',
+            authorized: 'true', keyword: 'shoes', q: '1',
+        };
+        const filtered = {
+            pin: '1234', password: 'p', token: 'abc', api_key: 'k', max_tokens: 'sk-abc123', access_tokens: 'a1b2',
+            session_count: 'x9', is_secret: 'hunter2', tokens: '123456789012345678',
+        };
+        const form = (fields) => Object.keys(fields).map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(fields[k])}`).join('&');
+        const allFiltered = (fields) => Object.keys(fields).reduce((out, k) => Object.assign(out, { [k]: '[Filtered]' }), {});
+
+        const events = collectEvents(6);
+        const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const app = express();
+        app.use('/parsed', express.urlencoded({ extended: true }));
+        app.use('/raw', express.text({ type: 'application/x-www-form-urlencoded' }));
+        app.use('/json', express.json());
+        app.post('/:kind/:name', (req) => { throw new Error(`${req.params.kind} ${req.params.name}`); });
+        client.setupExpressErrorHandler(app);
+        app.use((err, _req, res, _next) => res.status(500).end(err.message));
+
+        const formHeaders = { 'content-type': 'application/x-www-form-urlencoded' };
+        await withServer(app, async (port) => {
+            await send(port, { method: 'POST', path: '/parsed/readable', headers: formHeaders, body: form(readable) });
+            await send(port, { method: 'POST', path: '/parsed/filtered', headers: formHeaders, body: form(filtered) });
+            await send(port, { method: 'POST', path: '/parsed/nested', headers: formHeaders, body: 'user[max_tokens]=5&page[count]=2&user[password][count]=3' });
+            await send(port, { method: 'POST', path: '/raw/readable', headers: formHeaders, body: form(readable) });
+            await send(port, { method: 'POST', path: '/raw/filtered', headers: formHeaders, body: form(filtered) });
+            // In JSON a counter is a number. A string under such a key stays filtered.
+            await send(port, { method: 'POST', path: '/json/typed', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ max_tokens: '10', token_count: 12 }) });
+            await client.flush();
+        });
+
+        const data = (name) => events.find((e) => e.exception.values[0].value === name).request.data;
+        expect(JSON.parse(data('parsed readable'))).to.deep.equal(readable);
+        expect(JSON.parse(data('parsed filtered'))).to.deep.equal(allFiltered(filtered));
+        expect(JSON.parse(data('parsed nested'))).to.deep.equal({ user: { max_tokens: '5', password: '[Filtered]' }, page: { count: '2' } });
+        expect(data('raw readable')).to.equal(form(readable));
+        expect(data('raw filtered')).to.equal(Object.keys(filtered).map((k) => `${k}=[Filtered]`).join('&'));
+        expect(JSON.parse(data('json typed'))).to.deep.equal({ max_tokens: '[Filtered]', token_count: 12 });
+    });
+
     it('names the capture groups of a RegExp mount in the transaction instead of the IDs they matched', async () => {
         const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
         const app = express();
