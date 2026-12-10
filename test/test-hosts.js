@@ -11,7 +11,7 @@ const { expect } = chai;
 const US = 'https://ingest.monitor.io';
 const US_LINK = 'https://cronitor.link';
 const US_SITE = 'https://monitor.io';
-const API = 'https://cronitor.io';
+const CRONITOR_IO = 'https://cronitor.io';
 const EU = 'https://eu.ingest.monitor.io';
 const EU_LINK = 'https://eu.cronitor.link';
 const PROXY = 'https://proxy.example.com';
@@ -42,7 +42,7 @@ describe('Ingest hosts', () => {
     // Every host answers pings and events with the status given for it. A host without one refuses
     // the connection. Each request is added to `requested`.
     function stubHosts(statuses = {}) {
-        for (const host of [US, US_LINK, US_SITE, EU, EU_LINK, PROXY, API]) {
+        for (const host of [US, US_LINK, US_SITE, EU, EU_LINK, PROXY, CRONITOR_IO]) {
             const scope = nock(host).persist();
             scope.on('request', (req) => requested.push({ host, request: `${req.method} ${req.path}` }));
             for (const interceptor of [scope.get(/^\/ping\//), scope.post('/e')]) {
@@ -89,11 +89,11 @@ describe('Ingest hosts', () => {
     it('sends to a custom ingestUrl only', async () => {
         stubHosts({ [US]: 200, [US_LINK]: 200 });
 
-        for (const ingestUrl of [PROXY, US_SITE, API]) {
+        for (const ingestUrl of [PROXY, US_SITE, CRONITOR_IO]) {
             expect(await ping(Cronitor('api_key', { ingestUrl }))).to.equal(false);
         }
 
-        expect(requestedHosts()).to.deep.equal([PROXY, US_SITE, API]);
+        expect(requestedHosts()).to.deep.equal([PROXY, US_SITE, CRONITOR_IO]);
     });
 
     it('starts at the host that answered for 5 minutes, and still tries the other hosts', async () => {

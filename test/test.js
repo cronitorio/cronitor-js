@@ -202,7 +202,7 @@ describe('Config Parser', () => {
             stub.resolves({data: dummyData})
             const resp = await cronitor.generateConfig({path: './cronitor-test.yaml', group: 'test-group'});
 
-            expect(stub).to.be.calledWith('https://cronitor.io/api/monitors.yaml?group=test-group');
+            expect(stub).to.be.calledWith('https://monitor.io/api/monitors.yaml?group=test-group');
             expect(resp).to.be.true;
         });
     });

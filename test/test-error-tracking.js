@@ -1067,7 +1067,7 @@ describe('Error Tracking', () => {
         it('supports ErrorApp CRUD and rotateKey', async () => {
             const client = Cronitor('api_key_rest');
 
-            const createScope = nock('https://cronitor.io')
+            const createScope = nock('https://monitor.io')
                 .post('/api/error-apps', { name: 'Billing API' })
                 .reply(200, {
                     key: 'app_123',
@@ -1080,7 +1080,7 @@ describe('Error Tracking', () => {
             expect(app.key).to.eq('app_123');
             expect(app.ingest_key).to.eq('ing_1');
 
-            const listScope = nock('https://cronitor.io')
+            const listScope = nock('https://monitor.io')
                 .get('/api/error-apps')
                 .query({ page: '1', pageSize: '50' })
                 .reply(200, { error_apps: [{ key: 'app_123', name: 'Billing API' }] });
@@ -1090,7 +1090,7 @@ describe('Error Tracking', () => {
             expect(apps).to.have.lengthOf(1);
             expect(apps[0].key).to.eq('app_123');
 
-            const updateScope = nock('https://cronitor.io')
+            const updateScope = nock('https://monitor.io')
                 .patch('/api/error-apps/app_123', { name: 'Payments API' })
                 .reply(200, { key: 'app_123', name: 'Payments API', ingest_key: 'ing_1', ingest_url: 'https://cronitor.link' });
 
@@ -1098,7 +1098,7 @@ describe('Error Tracking', () => {
             expect(updateScope.isDone()).to.be.true;
             expect(app.data.name).to.eq('Payments API');
 
-            const rotateScope = nock('https://cronitor.io')
+            const rotateScope = nock('https://monitor.io')
                 .post('/api/error-apps/app_123/rotate-key')
                 .reply(200, { key: 'app_123', name: 'Payments API', ingest_key: 'ing_2', ingest_url: 'https://cronitor.link' });
 
@@ -1107,7 +1107,7 @@ describe('Error Tracking', () => {
             expect(rotated).to.equal(app);
             expect(app.ingest_key).to.eq('ing_2');
 
-            const deleteScope = nock('https://cronitor.io')
+            const deleteScope = nock('https://monitor.io')
                 .delete('/api/error-apps/app_123')
                 .reply(204);
 
@@ -1116,7 +1116,7 @@ describe('Error Tracking', () => {
         });
 
         it('throws ErrorAppNotFound on 404', async () => {
-            nock('https://cronitor.io')
+            nock('https://monitor.io')
                 .get('/api/error-apps/missing')
                 .reply(404, { detail: 'Not found' });
 
@@ -1134,7 +1134,7 @@ describe('Error Tracking', () => {
         it('supports ErrorGroup list, loadData, update, events, event, and 404 handling', async () => {
             const client = Cronitor('api_key_rest');
 
-            const listScope = nock('https://cronitor.io')
+            const listScope = nock('https://monitor.io')
                 .get('/api/errors')
                 .query({ app: 'app_123', status: 'open', env: 'production', page: '1', pageSize: '50' })
                 .reply(200, { errors: [{ key: 'err_1', title: 'TypeError: boom', status: 'open' }] });
@@ -1145,21 +1145,21 @@ describe('Error Tracking', () => {
             expect(groups[0].key).to.eq('err_1');
 
             const group = new client.ErrorGroup('err_1');
-            const getScope = nock('https://cronitor.io')
+            const getScope = nock('https://monitor.io')
                 .get('/api/errors/err_1')
                 .reply(200, { key: 'err_1', title: 'TypeError: boom', status: 'open' });
             const data = await group.loadData();
             expect(getScope.isDone()).to.be.true;
             expect(data.title).to.eq('TypeError: boom');
 
-            const patchScope = nock('https://cronitor.io')
+            const patchScope = nock('https://monitor.io')
                 .patch('/api/errors/err_1', { status: 'resolved', env: 'production' })
                 .reply(200, { key: 'err_1', status: 'resolved' });
             await group.update({ status: 'resolved', env: 'production' });
             expect(patchScope.isDone()).to.be.true;
             expect(group.data.status).to.eq('resolved');
 
-            const eventsScope = nock('https://cronitor.io')
+            const eventsScope = nock('https://monitor.io')
                 .get('/api/errors/err_1/events')
                 .query({ env: 'production', limit: '25' })
                 .reply(200, { data: [{ event_id: 'evt_1' }] });
@@ -1167,14 +1167,14 @@ describe('Error Tracking', () => {
             expect(eventsScope.isDone()).to.be.true;
             expect(events.data[0].event_id).to.eq('evt_1');
 
-            const eventScope = nock('https://cronitor.io')
+            const eventScope = nock('https://monitor.io')
                 .get('/api/errors/err_1/events/evt_1')
                 .reply(200, { event_id: 'evt_1', level: 'error' });
             const single = await group.event('evt_1');
             expect(eventScope.isDone()).to.be.true;
             expect(single.level).to.eq('error');
 
-            nock('https://cronitor.io')
+            nock('https://monitor.io')
                 .get('/api/errors/missing')
                 .reply(404, { detail: 'Not found' });
             let caught = null;
@@ -1196,11 +1196,11 @@ describe('Error Tracking', () => {
             const client = Cronitor('api_key_rest');
             const rows = Array.from({ length: 203 }, (_, i) => ({ key: `row-${i}` }));
             const servePages = (field) => (uri) => {
-                const page = Number(new URL(uri, 'https://cronitor.io').searchParams.get('page'));
+                const page = Number(new URL(uri, 'https://monitor.io').searchParams.get('page'));
                 return [200, { [field]: rows.slice((page - 1) * 200, page * 200) }];
             };
-            nock('https://cronitor.io').get('/api/error-apps').query(true).times(2).reply(servePages('error_apps'));
-            nock('https://cronitor.io').get('/api/errors').query(true).times(2).reply(servePages('errors'));
+            nock('https://monitor.io').get('/api/error-apps').query(true).times(2).reply(servePages('error_apps'));
+            nock('https://monitor.io').get('/api/errors').query(true).times(2).reply(servePages('errors'));
 
             const apps = await client.ErrorApp.list({ autoPaginate: true, pageSize: 500 });
             const groups = await client.ErrorGroup.list({ autoPaginate: true, pageSize: 500 });
@@ -1211,7 +1211,7 @@ describe('Error Tracking', () => {
 
         it('does not loop infinitely when autoPaginate is set and pageSize is 0', async () => {
             const client = Cronitor('api_key_rest');
-            const listScope = nock('https://cronitor.io')
+            const listScope = nock('https://monitor.io')
                 .get('/api/error-apps')
                 .query({ page: '1', pageSize: '50' })
                 .reply(200, { error_apps: [] });
@@ -1282,7 +1282,7 @@ describe('Error Tracking', () => {
 
         it('still errors on a monitor API call without an API key', async () => {
             const client = Cronitor({ ingestKey: 'ing_abc123' });
-            const scope = nock('https://cronitor.io')
+            const scope = nock('https://monitor.io')
                 .put('/api/monitors')
                 .reply(401, { error: 'Unauthorized' });
 
