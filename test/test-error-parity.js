@@ -1,5 +1,5 @@
 const chai = require('chai');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const nock = require('nock');
@@ -45,8 +45,12 @@ function startCollector() {
 }
 
 function runChild(code, flags = []) {
+    return runNode([...flags, '-e', code]);
+}
+
+function runNode(nodeArgs) {
     return new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, [...flags, '-e', code], { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(process.execPath, nodeArgs, { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
@@ -54,6 +58,22 @@ function runChild(code, flags = []) {
         child.on('error', reject);
         child.on('close', (exitCode) => resolve({ exitCode, stdout, stderr }));
     });
+}
+
+// A Node start-up takes about 0.3 seconds on an idle machine and several times that on a loaded
+// one, so tests that wait for child processes get a limit that fits a process, not a function call.
+const CHILD_PROCESS_TEST_TIMEOUT_MS = 15000;
+
+// Runs one child process against a collector of its own. Children of one test run at the same time:
+// run one after another, five Node start-ups add up to most of mocha's 2 second limit.
+async function runChildWithCollector(makeCode, flags = []) {
+    const collector = await startCollector();
+    try {
+        const result = await runChild(makeCode(JSON.stringify(collector.baseUrl)), flags);
+        return Object.assign(result, { events: collector.events });
+    } finally {
+        await collector.close();
+    }
 }
 
 describe('Error Capture Parity', () => {
@@ -262,7 +282,7 @@ describe('Error Capture Parity', () => {
         expect([deepFrames[0].function, deepFrames[49].function]).to.deep.equal(['f49', 'f0']);
 
         const events = collectEvents(4);
-        const client = Cronitor('api_key', { ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
+        const client = Cronitor('api_key', { ingestKey: 'ing_key', breadcrumbs: false, dedupe: false, attachStacktrace: true });
         const idAgg = client.captureException(new AggregateError([new TypeError('first'), new RangeError('second')], 'batch failed'));
         const idCause = client.captureException(new Error('root', { cause: new TypeError('cause') }), { handled: false });
         const idMsg = (function callerHelper() { return client.captureMessage('msg with stack'); })();
@@ -319,6 +339,69 @@ describe('Error Capture Parity', () => {
             for (const f of [envFrame, minFrame, wideColFrame]) expect(f).to.not.have.property('context_line');
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    it('reads source context only from regular source files of at most 10 MB that the stack names by absolute path', async function () {
+        this.timeout(10000);
+        capture.resetContextCache();
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cronitor-ctx-'));
+        const at = (name) => path.join(tmpDir, name);
+        let fifoMade = false;
+        try {
+            fs.writeFileSync(at('real.js'), '// one\nconst REAL = 1;\n// three\n', 'utf8');
+            fs.writeFileSync(at('secret.txt'), 'first\nCANARY-linked-secret\nthird\n', 'utf8');
+            fs.writeFileSync(at('.env'), 'A=1\nSECRET=CANARY-dotenv\n', 'utf8');
+            fs.symlinkSync(at('real.js'), at('link-to-source.js'));
+            fs.symlinkSync(at('secret.txt'), at('link-to-text.js'));
+            fs.symlinkSync(at('.env'), at('link-to-env.js'));
+            fs.mkdirSync(at('directory.js'));
+            fs.writeFileSync(at('huge.js'), `// one\nconst CANARY_HUGE = 1;\n${`// ${'x'.repeat(96)}\n`.repeat(105000)}`, 'utf8');
+            expect(fs.statSync(at('huge.js')).size).to.be.above(10 * 1024 * 1024);
+            try {
+                execFileSync('mkfifo', [at('pipe.js')]);
+                fifoMade = true;
+            } catch (_) {
+                // no mkfifo on this system: the other cases still run
+            }
+
+            const names = ['real.js', 'link-to-source.js', 'link-to-text.js', 'link-to-env.js', 'directory.js', 'huge.js'];
+            if (fifoMade) names.push('pipe.js');
+            const frames = names.map((name) => ({ abs_path: at(name), lineno: 2, colno: 1 }));
+            frames.push({ abs_path: path.relative(process.cwd(), at('real.js')), lineno: 2, colno: 1 });
+            const event = { exception: { values: [{ stacktrace: { frames } }] } };
+
+            const finished = await Promise.race([
+                capture.enrichEventContextLines(event).then(() => true),
+                new Promise((resolve) => setTimeout(() => resolve(false), 5000)),
+            ]);
+            expect(finished, 'reading the source context came to an end').to.equal(true);
+
+            const lines = {};
+            frames.forEach((frame, i) => { lines[names[i] || 'relative path'] = frame.context_line; });
+            const expected = {
+                'real.js': 'const REAL = 1;',
+                'link-to-source.js': 'const REAL = 1;',
+                'link-to-text.js': undefined,
+                'link-to-env.js': undefined,
+                'directory.js': undefined,
+                'huge.js': undefined,
+                'relative path': undefined,
+            };
+            if (fifoMade) expected['pipe.js'] = undefined;
+            expect(lines).to.deep.equal(expected);
+            expect(JSON.stringify(event)).to.not.include('CANARY');
+        } finally {
+            if (fifoMade) {
+                // A reader that is still waiting for the pipe gets its end of file.
+                try {
+                    fs.closeSync(fs.openSync(at('pipe.js'), fs.constants.O_RDWR | fs.constants.O_NONBLOCK));
+                } catch (_) {
+                    // nothing was waiting
+                }
+            }
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+            capture.resetContextCache();
         }
     });
 
@@ -414,7 +497,7 @@ describe('Error Capture Parity', () => {
 
             const httpCrumbs = crumbs.filter((b) => b.category === 'http');
             expect(httpCrumbs).to.have.lengthOf(2);
-            expect(httpCrumbs[0].data).to.deep.equal({ 'http.request.method': 'GET', url: `${collector.baseUrl}/status/404`, 'url.query': 'q=1', status_code: 404 });
+            expect(httpCrumbs[0].data).to.deep.equal({ 'http.request.method': 'GET', url: `${collector.baseUrl}/status/404`, 'url.query': 'q=[Filtered]', status_code: 404 });
             expect(httpCrumbs[1].data.status_code).to.eq(500);
 
             const trimmed = ingest.eventBytes({
@@ -429,110 +512,82 @@ describe('Error Capture Parity', () => {
         }
     });
 
-    it('enforces child-process exit, monitor, mode, and primitive-rethrow semantics', async () => {
+    it('enforces child-process exit, monitor, mode, and primitive-rethrow semantics', async function () {
+        this.timeout(CHILD_PROCESS_TEST_TIMEOUT_MS);
         nock.enableNetConnect('127.0.0.1');
-        const collector = await startCollector();
-        const url = JSON.stringify(collector.baseUrl);
-        try {
-            const uncaught = await runChild(`
+        const [uncaught, rejListenerThrows, rejNonErr, strictLive, wrapPrim] = await Promise.all([
+            runChildWithCollector((url) => `
                 require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, shutdownTimeout: 250, beforeSend: () => new Promise(() => {}) });
                 process.on('uncaughtExceptionMonitor', (e) => console.log('MON:' + e.message));
                 setTimeout(() => { throw new Error('uncaught kaboom'); }, 10);
                 setTimeout(() => { throw new Error('second ignored'); }, 25);
-            `);
-            expect(uncaught.exitCode).to.eq(1);
-            expect(uncaught.stdout.trim().split('\n').filter((l) => l === 'MON:uncaught kaboom')).to.have.lengthOf(1);
-            expect(uncaught.stderr).to.include('uncaught kaboom').and.not.include('second ignored');
-
-            const rejListenerThrows = await runChild(`
+            `),
+            runChildWithCollector((url) => `
                 require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false });
                 process.on('uncaughtException', () => { throw new Error('listener broke'); });
                 Promise.reject(new Error('fatal rejection'));
-            `);
-            expect(rejListenerThrows.exitCode).to.eq(7);
-            expect(rejListenerThrows.stderr).to.include('listener broke');
-
-            const rejNonErr = await runChild(`
+            `),
+            runChildWithCollector((url) => `
                 const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false });
                 let seen = null;
                 process.on('uncaughtException', (err, origin) => { seen = { code: err.code, origin }; });
                 Promise.reject('rejstr');
                 setTimeout(async () => { await c.flush(); console.log(JSON.stringify(seen)); }, 40);
-            `);
-            expect(rejNonErr.exitCode).to.eq(0);
-            expect(JSON.parse(rejNonErr.stdout.trim())).to.deep.equal({ code: 'ERR_UNHANDLED_REJECTION', origin: 'unhandledRejection' });
-
-            const strictLive = await runChild(`
+            `),
+            runChildWithCollector((url) => `
                 require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false });
                 process.on('uncaughtException', (e, o) => console.log('UC:' + e.message + ':' + o));
                 Promise.reject(new Error('strict rej'));
                 setTimeout(() => console.log('ALIVE'), 60);
-            `, ['--unhandled-rejections=strict']);
-            expect(strictLive.exitCode).to.eq(0);
-            expect(strictLive.stdout).to.include('UC:strict rej:unhandledRejection').and.include('ALIVE');
-
-            const beforeWrap = collector.events.length;
-            const wrapPrim = await runChild(`
+            `, ['--unhandled-rejections=strict']),
+            runChildWithCollector((url) => `
                 const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, dedupe: false });
                 c.Monitor.prototype.ping = async () => {};
                 c.wrap('pjob', async () => { throw 'prim fail'; })();
-            `);
-            expect(wrapPrim.exitCode).to.eq(1);
-            expect(collector.events.slice(beforeWrap)).to.have.lengthOf(1);
-            expect(collector.events[beforeWrap].exception.values[0].mechanism.type).to.eq('cronitor.wrap');
-        } finally {
-            await collector.close();
-        }
+            `),
+        ]);
+
+        expect(uncaught.exitCode).to.eq(1);
+        expect(uncaught.stdout.trim().split('\n').filter((l) => l === 'MON:uncaught kaboom')).to.have.lengthOf(1);
+        expect(uncaught.stderr).to.include('uncaught kaboom').and.not.include('second ignored');
+
+        expect(rejListenerThrows.exitCode).to.eq(7);
+        expect(rejListenerThrows.stderr).to.include('listener broke');
+
+        expect(rejNonErr.exitCode).to.eq(0);
+        expect(JSON.parse(rejNonErr.stdout.trim())).to.deep.equal({ code: 'ERR_UNHANDLED_REJECTION', origin: 'unhandledRejection' });
+
+        expect(strictLive.exitCode).to.eq(0);
+        expect(strictLive.stdout).to.include('UC:strict rej:unhandledRejection').and.include('ALIVE');
+
+        expect(wrapPrim.exitCode).to.eq(1);
+        expect(wrapPrim.events).to.have.lengthOf(1);
+        expect(wrapPrim.events[0].exception.values[0].mechanism.type).to.eq('cronitor.wrap');
     });
 
-    it('dedupes awaited wrap() primitive rejections without suppressing unrelated captures', async () => {
+    it('dedupes awaited wrap() primitive rejections without suppressing unrelated captures', async function () {
+        this.timeout(CHILD_PROCESS_TEST_TIMEOUT_MS);
         nock.enableNetConnect('127.0.0.1');
-        const collector = await startCollector();
-        const url = JSON.stringify(collector.baseUrl);
-        try {
-            const beforeAwaited = collector.events.length;
-            const awaited = await runChild(`
+        const [awaited, unrelated, handledThenUnrelated, nested] = await Promise.all([
+            runChildWithCollector((url) => `
                 const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, dedupe: false });
                 c.Monitor.prototype.ping = async () => {};
                 const job = c.wrap('pjob', async () => { throw 'prim fail'; });
                 (async function main() { await job(); })();
-            `);
-            expect(awaited.exitCode).to.eq(1);
-            expect(collector.events.slice(beforeAwaited)).to.have.lengthOf(1);
-            expect(collector.events[beforeAwaited].exception.values[0].mechanism.type).to.eq('cronitor.wrap');
-
-            const beforeUnrelated = collector.events.length;
-            const unrelated = await runChild(`
+            `),
+            runChildWithCollector((url) => `
                 const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, dedupe: false });
                 c.captureException('timeout');
                 setTimeout(() => Promise.reject('timeout'), 50);
-            `);
-            expect(unrelated.exitCode).to.eq(1);
-            const unrelatedEvents = collector.events.slice(beforeUnrelated);
-            expect(unrelatedEvents).to.have.lengthOf(2);
-            expect(unrelatedEvents.map((e) => e.exception.values[0].mechanism.type)).to.deep.equal([
-                'generic',
-                'auto.node.onunhandledrejection',
-            ]);
-
-            const beforeHandled = collector.events.length;
-            const handledThenUnrelated = await runChild(`
+            `),
+            runChildWithCollector((url) => `
                 const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, dedupe: false });
                 c.Monitor.prototype.ping = async () => {};
                 const job = c.wrap('pjob', async () => { throw 'timeout'; });
                 job().catch(() => {});
                 setTimeout(() => Promise.reject('timeout'), 50);
-            `);
-            expect(handledThenUnrelated.exitCode).to.eq(1);
-            const handledEvents = collector.events.slice(beforeHandled);
-            expect(handledEvents).to.have.lengthOf(2);
-            expect(handledEvents.map((e) => e.exception.values[0].mechanism.type)).to.deep.equal([
-                'cronitor.wrap',
-                'auto.node.onunhandledrejection',
-            ]);
-
-            const beforeNested = collector.events.length;
-            const nested = await runChild(`
+            `),
+            runChildWithCollector((url) => `
                 const c = require('./lib/cronitor')({ ingestKey: 'ing_key', ingestUrl: ${url}, breadcrumbs: false, dedupe: false });
                 c.Monitor.prototype.ping = async () => {};
                 process.on('unhandledRejection', () => {});
@@ -541,16 +596,148 @@ describe('Error Capture Parity', () => {
                 (async () => { await outer(); })();
                 setTimeout(() => Promise.reject('inner str'), 50);
                 setTimeout(() => c.flush(500), 150);
-            `);
-            expect(nested.exitCode).to.eq(0);
-            const nestedEvents = collector.events.slice(beforeNested);
-            expect(nestedEvents).to.have.lengthOf(2);
-            expect(nestedEvents.map((e) => [e.exception.values[0].mechanism.type, e.tags && e.tags['cronitor.monitor']])).to.deep.equal([
-                ['cronitor.wrap', 'inner'],
-                ['auto.node.onunhandledrejection', undefined],
-            ]);
+            `),
+        ]);
+
+        expect(awaited.exitCode).to.eq(1);
+        expect(awaited.events).to.have.lengthOf(1);
+        expect(awaited.events[0].exception.values[0].mechanism.type).to.eq('cronitor.wrap');
+
+        expect(unrelated.exitCode).to.eq(1);
+        expect(unrelated.events).to.have.lengthOf(2);
+        expect(unrelated.events.map((e) => e.exception.values[0].mechanism.type)).to.deep.equal([
+            'generic',
+            'auto.node.onunhandledrejection',
+        ]);
+
+        expect(handledThenUnrelated.exitCode).to.eq(1);
+        expect(handledThenUnrelated.events).to.have.lengthOf(2);
+        expect(handledThenUnrelated.events.map((e) => e.exception.values[0].mechanism.type)).to.deep.equal([
+            'cronitor.wrap',
+            'auto.node.onunhandledrejection',
+        ]);
+
+        expect(nested.exitCode).to.eq(0);
+        expect(nested.events).to.have.lengthOf(2);
+        expect(nested.events.map((e) => [e.exception.values[0].mechanism.type, e.tags && e.tags['cronitor.monitor']])).to.deep.equal([
+            ['cronitor.wrap', 'inner'],
+            ['auto.node.onunhandledrejection', undefined],
+        ]);
+    });
+
+    // F2, F3: with @sentry/node or a second copy of the SDK in the process, server.emit gained a
+    // wrapper on every request, until the call stack overflowed after about 1,500 requests.
+    for (const setup of ['rewrapper-first', 'rewrapper-last', 'two-copies']) {
+        it(`wraps server.emit once per server, so the call stack stays as deep after 5,000 requests (${setup})`, async function () {
+            this.timeout(CHILD_PROCESS_TEST_TIMEOUT_MS * 2);
+            const child = await runNode([path.join(__dirname, 'support', 'server-emit-child.js'), setup, '5000']);
+            const result = JSON.parse(child.stdout.trim().split('\n').pop());
+            expect(result.error).to.equal(null);
+            expect(result.requests).to.equal(5000);
+            expect(result.depths['5000']).to.equal(result.depths['10']);
+            expect(result.depths['1000']).to.equal(result.depths['10']);
+            expect(result.leakedTags).to.equal(0);
+        });
+    }
+
+    // F13: before Node 15 an unhandled rejection is a warning, not an error that ends the process.
+    it('reads the unhandled-rejections mode of the running Node version', () => {
+        const { getUnhandledRejectionMode } = require('../lib/handlers');
+        expect(getUnhandledRejectionMode([], '', '14.21.3')).to.equal('default');
+        expect(getUnhandledRejectionMode([], '', '12.22.12')).to.equal('default');
+        expect(getUnhandledRejectionMode([], '', '15.0.0')).to.equal('throw');
+        expect(getUnhandledRejectionMode([], '', '22.23.5')).to.equal('throw');
+        expect(getUnhandledRejectionMode(['--unhandled-rejections=strict'], '', '14.21.3')).to.equal('strict');
+        expect(getUnhandledRejectionMode([], '--unhandled-rejections=warn', '14.21.3')).to.equal('warn');
+        expect(getUnhandledRejectionMode([], '')).to.equal(Number(process.versions.node.split('.')[0]) < 15 ? 'default' : 'throw');
+    });
+
+    // F11: an event whose beforeSend never settled kept one of the 64 sending slots for good.
+    it('gives up on a beforeSend that does not settle within ingestTimeout, and drops that event', async () => {
+        const events = collectEvents(1);
+        const warnings = [];
+        const realWarn = console.warn;
+        console.warn = (...args) => warnings.push(args.join(' '));
+        try {
+            const client = Cronitor('api_key', {
+                ingestKey: 'ing_key', breadcrumbs: false, dedupe: false, ingestTimeout: 40,
+                beforeSend: (event) => (event.tags && event.tags.hang ? new Promise(() => {}) : event),
+            });
+            for (let i = 0; i < 64; i += 1) {
+                expect(client.captureException(new Error(`hang ${i}`), { tags: { hang: '1' } })).to.be.a('string');
+            }
+            expect(client.captureException(new Error('queue is full'))).to.equal(null);
+            expect(await client.flush(1000)).to.equal(true);
+            expect(client.captureException(new Error('healthy'))).to.be.a('string');
+            expect(await client.flush(1000)).to.equal(true);
         } finally {
-            await collector.close();
+            console.warn = realWarn;
+        }
+        expect(events.map((e) => e.exception.values[0].value)).to.deep.equal(['healthy']);
+        // Only this client's warning is counted (it names the 40 ms). An earlier test leaves a beforeSend
+        // that never settles, and that client's warning, after the default 5000 ms, can come at any time.
+        expect(warnings.filter((w) => w.includes('beforeSend did not settle within 40 ms'))).to.have.lengthOf(1);
+    });
+
+    // F10: process-level events and automatic breadcrumbs followed the client created last.
+    it('applies each client\'s own process-handler and breadcrumb options when a process has two clients', async function () {
+        this.timeout(CHILD_PROCESS_TEST_TIMEOUT_MS);
+        nock.enableNetConnect('127.0.0.1');
+        const [optedIn, optedOut] = await Promise.all([startCollector(), startCollector()]);
+        try {
+            const child = await runChild(`
+                const Cronitor = require('./lib/cronitor');
+                const optedIn = Cronitor({ ingestKey: 'ing_key_a', ingestUrl: ${JSON.stringify(optedIn.baseUrl)}, dedupe: false,
+                    beforeBreadcrumb: (crumb) => (String(crumb.message).includes('secret') ? null : crumb) });
+                const optedOut = Cronitor({ ingestKey: 'ing_key_b', ingestUrl: ${JSON.stringify(optedOut.baseUrl)}, dedupe: false,
+                    captureUnhandledRejections: false, captureUncaughtExceptions: false });
+                process.on('unhandledRejection', () => {});
+                console.log('secret line');
+                console.log('plain line');
+                Promise.reject(new Error('rejected'));
+                setTimeout(async () => {
+                    optedIn.captureException(new Error('through opted-in'));
+                    optedOut.captureException(new Error('through opted-out'));
+                    await Promise.all([optedIn.flush(), optedOut.flush()]);
+                }, 50);
+            `);
+            expect(child.exitCode).to.equal(0);
+            const summary = (events) => events.map((e) => [e.exception.values[0].value, (e.breadcrumbs || []).map((c) => c.message)]);
+            expect(summary(optedIn.events)).to.deep.equal([['rejected', ['plain line']], ['through opted-in', ['plain line']]]);
+            expect(summary(optedOut.events)).to.deep.equal([['through opted-out', ['plain line']]]);
+        } finally {
+            await Promise.all([optedIn.close(), optedOut.close()]);
+        }
+    });
+
+    // F5: Node removes a once listener before it calls it. A handler that looks for other listeners
+    // only when its own turn comes no longer sees the once listener that just handled the error.
+    describe('a program with its own uncaughtException or unhandledRejection listener', () => {
+        const child = path.join(__dirname, 'support', 'own-listener-child.js');
+        const lastErrorLine = (stderr) => (stderr.match(/^Error: boom \d+$/m) || [null])[0];
+
+        for (const eventName of ['uncaughtException', 'unhandledRejection']) {
+            for (const [mode, errors] of [['once-before', 1], ['once-before', 2], ['prepend-once-after', 1], ['prepend-once-after', 2], ['once-after', 2], ['on-before', 2]]) {
+                it(`ends like plain Node: ${eventName}, ${mode}, ${errors} error(s)`, async function () {
+                    this.timeout(CHILD_PROCESS_TEST_TIMEOUT_MS);
+                    nock.enableNetConnect('127.0.0.1');
+                    const collector = await startCollector();
+                    try {
+                        const [plain, withSdk] = await Promise.all([
+                            runNode([child, eventName, mode, String(errors), 'plain']),
+                            runNode([child, eventName, mode, String(errors), 'sdk', collector.baseUrl]),
+                        ]);
+                        expect(withSdk.stdout).to.equal(plain.stdout);
+                        expect(withSdk.exitCode).to.equal(plain.exitCode);
+                        expect(lastErrorLine(withSdk.stderr)).to.equal(lastErrorLine(plain.stderr));
+                        expect(collector.events.map((e) => e.exception.values[0].value)).to.deep.equal(
+                            Array.from({ length: errors }, (_, i) => `boom ${i + 1}`)
+                        );
+                    } finally {
+                        await collector.close();
+                    }
+                });
+            }
         }
     });
 });

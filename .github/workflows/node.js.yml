@@ -1,15 +1,28 @@
 name: Node.js CI
 
+# A push to a pull request branch already runs through pull_request, so push is limited to
+# master. pull_request has no branch filter, so a pull request stacked on another one still runs.
 on:
   push:
+    branches: [master]
   pull_request:
+
+permissions:
+  contents: read
+
+# A new commit on a pull request stops the run for the commit before it. Runs on master finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     strategy:
+      fail-fast: false
       matrix:
         node-version: [22.x, 24.x, 26.x]
 
@@ -31,10 +44,117 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+  package:
+    # Packs the tarball npm would publish and uses it from an empty project.
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+
+      - name: Pack
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+
+      - name: Install the tarball in an empty project
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir consumer && cd consumer
+          npm init -y > /dev/null
+          npm install ../cronitor-*.tgz typescript@5 @types/node@22
+
+      - name: Load it with require and import
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          node -e "
+            const Cronitor = require('cronitor');
+            const client = Cronitor({ ingestKey: 'a'.repeat(32), ingestUrl: 'http://127.0.0.1:9' });
+            for (const name of ['wrap', 'withScope', 'captureException', 'captureMessage', 'flush']) {
+              if (typeof client[name] !== 'function') throw new Error(name + ' is missing');
+            }
+            require('cronitor/lib/monitor');
+            require('cronitor/lib/errors.js');
+            process.exit(0);
+          "
+          node --input-type=module -e "
+            import Cronitor, { Cronitor as Named } from 'cronitor';
+            if (typeof Cronitor !== 'function' || Named !== Cronitor) throw new Error('bad ESM exports');
+            process.exit(0);
+          "
+
+      - name: Typecheck a consumer of the published types
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          cat > consumer.ts <<'EOF'
+          import Cronitor = require('cronitor');
+
+          const cronitor = Cronitor({
+              ingestKey: 'a'.repeat(32),
+              beforeSend: (event) => (event.level === 'debug' ? null : event),
+              beforeBreadcrumb: (crumb) => (crumb.category === 'console' ? null : crumb),
+              ignoreErrors: ['ECONNRESET', /^AbortError/],
+          });
+          cronitor.setUser({ id: 'u1' });
+          cronitor.setTags({ plan: 'pro' });
+          const total: number = cronitor.withScope((scope) => { scope.setTag('step', 'sum'); return 1; });
+          const id: string | null = cronitor.captureException(new Error('x'), { tags: { total } });
+          const job: (...args: unknown[]) => Promise<unknown> = cronitor.wrap('nightly', async () => 'done');
+          export { id, job };
+          EOF
+          npx tsc --noEmit --strict --esModuleInterop --module commonjs --target es2020 consumer.ts
+
+  engines:
+    # The oldest Node that "engines" in package.json allows. The test tools need a newer Node, so
+    # this job uses no dev dependencies: it installs the packed tarball in an empty project, as an
+    # application would, and runs test/engines/smoke.js there.
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 14.x
+
+      - name: Check that this job runs the minimum of "engines"
+        run: |
+          node -e "
+            const range = require('./package.json').engines.node;
+            if (range !== '>=14') {
+              console.error('engines.node is now ' + range + '. Change node-version in this job to its minimum.');
+              process.exit(1);
+            }
+          "
+
+      - name: Pack
+        run: |
+          npm pack
+          mv cronitor-*.tgz "$RUNNER_TEMP/"
+
+      - name: Install the tarball in an empty project
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir app && cd app
+          npm init -y > /dev/null
+          npm install ../cronitor-*.tgz
+
+      - name: Capture errors on the minimum Node version
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          cp "$GITHUB_WORKSPACE/test/engines/smoke.js" .
+          node smoke.js
+
   bun:
     # Runs real Bun.cron jobs through cronitor.wraps(Bun).
 
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@v7
@@ -45,6 +165,8 @@ jobs:
           cache: 'npm'
 
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
 
       - name: Install dependencies
         run: npm ci
@@ -56,6 +178,7 @@ jobs:
     # Runs a scheduled handler in the local Cloudflare Workers runtime.
 
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@v7

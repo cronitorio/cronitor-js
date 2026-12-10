@@ -24,6 +24,86 @@ describe('Package exports', () => {
     });
 });
 
+describe('Printing a client', () => {
+    const API_KEY = 'a9c1a9c1a9c1a9c1a9c1a9c1a9c1a9c1';
+    const INGEST_KEY = '1a2b3c4d5e6f70811a2b3c4d5e6f7081';
+    const BASIC = Buffer.from(`${API_KEY}:`).toString('base64');
+    let previousApi;
+
+    beforeEach(() => {
+        previousApi = Monitor._api;
+    });
+
+    afterEach(() => {
+        Monitor._api = previousApi;
+    });
+
+    function printed(value) {
+        return [
+            util.inspect(value),
+            util.inspect(value, { depth: 10 }),
+            util.inspect(value, { depth: 10, showHidden: true }),
+            util.format('%s %o %O %j', value, value, value, value),
+            JSON.stringify(value) || '',
+        ].join('\n');
+    }
+
+    it('keeps the API key and the ingest key out of util.inspect, console.log and JSON.stringify', () => {
+        const client = require('../lib/cronitor')(API_KEY, { ingestKey: INGEST_KEY, ingestUrl: 'http://127.0.0.1:9' });
+        const event = new client.Event('an-event');
+        clearInterval(event.intervalId);
+        const objects = {
+            client,
+            monitor: new client.Monitor('a-key'),
+            event,
+            errorApp: new client.ErrorApp('an-app'),
+            errorGroup: new client.ErrorGroup('an-app', 'a-group'),
+            'Monitor class': client.Monitor,
+            'Event class': client.Event,
+            'ErrorApp class': client.ErrorApp,
+            _api: client._api,
+            _transport: client._transport,
+        };
+        for (const name of Object.keys(objects)) {
+            const text = printed(objects[name]);
+            expect(text, name).to.not.include(API_KEY);
+            expect(text, name).to.not.include(BASIC);
+            expect(text, name).to.not.include(INGEST_KEY);
+        }
+
+        // What is printed says that there is a key, and what else the client is set to.
+        expect(util.inspect(client, { depth: 3 })).to.include("key: '[Filtered]'").and.include("ingestKey: '[Filtered]'");
+        expect(JSON.parse(JSON.stringify(client))._api).to.deep.equal({ key: '[Filtered]', version: null, env: null, ingestTimeout: 5000 });
+        expect(JSON.parse(JSON.stringify(client))._transport).to.include({ ingestKey: '[Filtered]', ingestUrl: 'http://127.0.0.1:9' });
+    });
+
+    it('still gives the keys to code that reads the properties', () => {
+        const client = require('../lib/cronitor')(API_KEY, { ingestKey: INGEST_KEY, ingestUrl: 'http://127.0.0.1:9' });
+        expect(client._api.key).to.equal(API_KEY);
+        expect(client._api.pingUrl('a-key')).to.equal(`http://127.0.0.1:9/ping/${API_KEY}/a-key`);
+        expect(client._api.axios.defaults.headers.Authorization).to.equal(`Basic ${BASIC}`);
+        expect(new client.Monitor('a-key')._api).to.equal(client._api);
+        expect(client._transport._credentials()).to.deep.equal({
+            ingestKey: INGEST_KEY,
+            url: 'http://127.0.0.1:9/e',
+            publicDsn: `http://${INGEST_KEY}@127.0.0.1:9/1`,
+        });
+        expect(Object.keys(client._api)).to.include.members(['key', 'axios', 'pingUrl']);
+    });
+
+    it('prints nothing in place of a key that is not set', () => {
+        const saved = process.env.CRONITOR_API_KEY;
+        delete process.env.CRONITOR_API_KEY;
+        try {
+            const client = require('../lib/cronitor')({ ingestUrl: 'http://127.0.0.1:9' });
+            expect(JSON.parse(JSON.stringify(client))._api).to.not.have.property('key');
+            expect(JSON.parse(JSON.stringify(client))._transport.ingestKey).to.equal(null);
+        } finally {
+            if (saved !== undefined) process.env.CRONITOR_API_KEY = saved;
+        }
+    });
+});
+
 describe('Config Parser', () => {
     context('readConfig', () => {
 
@@ -164,7 +244,7 @@ describe('Telemetry API', () => {
 
                 expect(pingStub).to.be.calledWith(
                     monitor._api.pingUrl(monitor.key),
-                    { timeout: 5000, params, paramsSerializer: sinon.match.any });
+                    { timeout: 5000, maxContentLength: 65536, params, paramsSerializer: sinon.match.any });
                 done();
             });
         });
@@ -172,6 +252,12 @@ describe('Telemetry API', () => {
 });
 
 describe('Monitor', () => {
+    // Every client sets Monitor._api, so the last client of another test file would be used here.
+    // That can be a client without an API key, which sends no pings.
+    beforeEach(() => {
+        Monitor._api = cronitor._api;
+    });
+
     afterEach(() => {
         sinon.restore();
     });
@@ -357,6 +443,17 @@ describe('Event', () => {
     });
 
     context('stop', () => {
+        let ping;
+
+        // stop() sends the counts that are left: without the stub that is a real ping to cronitor.link.
+        beforeEach(() => {
+            ping = sinon.stub(event.monitor, 'ping').resolves(true);
+        });
+
+        afterEach(() => {
+            sinon.restore();
+        });
+
         it('should clear the intervalId', () => {
             event.stop();
             expect(event.intervalId).to.not.exist;
@@ -368,6 +465,7 @@ describe('Event', () => {
                 event.tick();
                 event.stop();
                 expect(spy.calledOnce).to.be.true;
+                expect(ping).to.have.been.calledOnceWith({ metrics: { error_count: 0, count: 1, duration: 60 } });
             });
         });
     });
