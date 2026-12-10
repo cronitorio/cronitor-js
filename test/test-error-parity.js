@@ -586,7 +586,7 @@ describe('Error Capture Parity', () => {
         expect(getUnhandledRejectionMode([], '', '22.23.5')).to.equal('throw');
         expect(getUnhandledRejectionMode(['--unhandled-rejections=strict'], '', '14.21.3')).to.equal('strict');
         expect(getUnhandledRejectionMode([], '--unhandled-rejections=warn', '14.21.3')).to.equal('warn');
-        expect(getUnhandledRejectionMode([], '')).to.equal('throw');
+        expect(getUnhandledRejectionMode([], '')).to.equal(Number(process.versions.node.split('.')[0]) < 15 ? 'default' : 'throw');
     });
 
     // F11: an event whose beforeSend never settled kept one of the 64 sending slots for good.

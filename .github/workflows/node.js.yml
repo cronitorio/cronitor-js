@@ -107,6 +107,49 @@ jobs:
           EOF
           npx tsc --noEmit --strict --esModuleInterop --module commonjs --target es2020 consumer.ts
 
+  engines:
+    # The oldest Node that "engines" in package.json allows. The test tools need a newer Node, so
+    # this job uses no dev dependencies: it installs the packed tarball in an empty project, as an
+    # application would, and runs test/engines/smoke.js there.
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 14.x
+
+      - name: Check that this job runs the minimum of "engines"
+        run: |
+          node -e "
+            const range = require('./package.json').engines.node;
+            if (range !== '>=14') {
+              console.error('engines.node is now ' + range + '. Change node-version in this job to its minimum.');
+              process.exit(1);
+            }
+          "
+
+      - name: Pack
+        run: |
+          npm pack
+          mv cronitor-*.tgz "$RUNNER_TEMP/"
+
+      - name: Install the tarball in an empty project
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir app && cd app
+          npm init -y > /dev/null
+          npm install ../cronitor-*.tgz
+
+      - name: Capture errors on the minimum Node version
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          cp "$GITHUB_WORKSPACE/test/engines/smoke.js" .
+          node smoke.js
+
   bun:
     # Runs real Bun.cron jobs through cronitor.wraps(Bun).
 

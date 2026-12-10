@@ -24,7 +24,11 @@ function loadSdkCopy() {
 
 function installRewrapper() {
     const lastWrapper = new WeakMap();
-    diagnosticsChannel.subscribe('http.server.request.start', ({ server }) => {
+    // diagnostics_channel.subscribe() came with Node 16.17; older versions only have channel().subscribe().
+    const subscribe = typeof diagnosticsChannel.subscribe === 'function'
+        ? (name, onMessage) => diagnosticsChannel.subscribe(name, onMessage)
+        : (name, onMessage) => diagnosticsChannel.channel(name).subscribe(onMessage);
+    subscribe('http.server.request.start', ({ server }) => {
         if (server.emit === lastWrapper.get(server)) {
             return;
         }
