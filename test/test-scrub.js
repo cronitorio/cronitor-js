@@ -1,4 +1,5 @@
 const chai = require('chai');
+const http = require('http');
 const nock = require('nock');
 const zlib = require('zlib');
 const Cronitor = require('../lib/cronitor');
@@ -112,6 +113,36 @@ describe('Secrets in text', () => {
                 `${'pass-'.repeat(size / 5)}:x`,
                 `${'aB'.repeat(size / 2)}=1`,
                 `password="${'\\"'.repeat(size / 2)}`,
+            ]);
+        });
+    });
+
+    describe('filterQueryString', () => {
+        const { filterQueryString } = scrub;
+
+        it('replaces the values of sensitive names and keeps the rest of the string as it was', () => {
+            expect(filterQueryString('token=a&page=2&key=AIzaSy&code=4%2Fabc&api-key=k&otp=123456&pin=1&q=red+shoes'))
+                .to.equal('token=[Filtered]&page=2&key=[Filtered]&code=[Filtered]&api-key=[Filtered]&otp=[Filtered]&pin=[Filtered]&q=red+shoes');
+            expect(filterQueryString('user%5Bpassword%5D=p&card[number]=4111&accessToken=t&X-Amz-Signature=s&sessionId=1'))
+                .to.equal('user%5Bpassword%5D=[Filtered]&card[number]=[Filtered]&accessToken=[Filtered]&X-Amz-Signature=[Filtered]&sessionId=[Filtered]');
+            const kept = 'author=ada&tokenizer=bpe&zip_code=1&country_code=US&option=a&flag&=x&&a=b=c&%E0%A4%A=1&email=ada%40example.test';
+            expect(filterQueryString(kept)).to.equal(kept);
+            expect(filterQueryString('password')).to.equal('password');
+            expect(filterQueryString('')).to.equal('');
+            expect(filterQueryString(undefined)).to.equal('');
+        });
+
+        it('reads 100 KB of hostile text in linear time', () => {
+            const size = 100 * 1000;
+            expectLinear(filterQueryString, [
+                '&'.repeat(size),
+                '='.repeat(size),
+                'a=b&'.repeat(size / 4),
+                'token=x&'.repeat(size / 8),
+                `${'a'.repeat(size)}=1`,
+                `${'%5B'.repeat(size / 3)}=1`,
+                `${'aB'.repeat(size / 2)}=1`,
+                `${'pass_'.repeat(size / 5)}=1`,
             ]);
         });
     });
@@ -247,6 +278,35 @@ describe('Secrets in text', () => {
             expect(crumbs[3].data.arguments[1].message).to.equal('db said password=[Filtered]');
             expect(crumbs[3].data.arguments[1].stack).to.include('Error: db said password=[Filtered]');
             expect(JSON.stringify(crumbs)).to.not.include('CANARY');
+        });
+
+        it('filters the query string of an outgoing HTTP breadcrumb by key name', async () => {
+            nock.enableNetConnect('127.0.0.1');
+            const server = http.createServer((_req, res) => res.end('ok'));
+            await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+            const base = `http://127.0.0.1:${server.address().port}`;
+            const events = collectEvents(1);
+            try {
+                const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: { console: false, http: true }, dedupe: false });
+                await client.withScope(async () => {
+                    await new Promise((resolve, reject) => {
+                        http.get(`${base}/out/1?token=CANARY-get&page=2`, (res) => { res.resume(); res.on('end', resolve); }).on('error', reject);
+                    });
+                    await fetch(`${base}/out/2?page=3&api_key=CANARY-fetch&code=CANARY-code`);
+                    await fetch(`${base}/out/3`);
+                    client.captureMessage('after the calls');
+                    await client.flush();
+                });
+            } finally {
+                await new Promise((resolve) => server.close(resolve));
+            }
+
+            const crumbs = events[0].breadcrumbs.filter((crumb) => crumb.category === 'http');
+            expect(crumbs.map((crumb) => crumb.data)).to.deep.equal([
+                { 'http.request.method': 'GET', url: `${base}/out/1`, 'url.query': 'token=[Filtered]&page=2', status_code: 200 },
+                { 'http.request.method': 'GET', url: `${base}/out/2`, 'url.query': 'page=3&api_key=[Filtered]&code=[Filtered]', status_code: 200 },
+                { 'http.request.method': 'GET', url: `${base}/out/3`, status_code: 200 },
+            ]);
         });
 
         it('keeps a value within its length limit when the scrubbed text is longer', async () => {
