@@ -148,6 +148,77 @@ describe('Secrets in text', () => {
         });
     });
 
+    describe('in telemetry pings', () => {
+        const SECRET_TEXT = 'sync failed: token=CANARY-token Bearer CANARY-bearer https://app:CANARY-userinfo@db.example.test/x for ada@example.test';
+        const CLEAN_TEXT = 'sync failed: token=[Filtered] Bearer [Filtered] https://[Filtered]@db.example.test/x for ada@example.test';
+        let previousMonitorApi;
+
+        beforeEach(() => {
+            previousMonitorApi = Monitor._api;
+            nock.disableNetConnect();
+        });
+
+        afterEach(() => {
+            nock.cleanAll();
+            nock.enableNetConnect();
+            Monitor._api = previousMonitorApi;
+        });
+
+        // The state and the decoded message of every ping that a monitor gets.
+        function collectPings(key, count) {
+            const pings = [];
+            nock('https://cronitor.link').get(`/ping/api_key/${key}`).query(true).times(count).reply((uri) => {
+                const query = uri.slice(uri.indexOf('?') + 1).split('&').map((pair) => pair.split('='));
+                const value = (name) => { const found = query.find((pair) => pair[0] === name); return found ? decodeURIComponent(found.slice(1).join('=')) : undefined; };
+                pings.push({ state: value('state'), message: value('message') });
+                return [200, 'ok'];
+            });
+            return pings;
+        }
+
+        it('scrubs the error text and the return value that wrap() puts in a ping', async () => {
+            const pings = collectPings('sync-job', 4);
+            const client = Cronitor('api_key');
+            await client.wrap('sync-job', () => { throw new Error(SECRET_TEXT); }, { rethrow: false })();
+            await client.wrap('sync-job', () => `done ${SECRET_TEXT}`)();
+
+            expect(pings).to.deep.equal([
+                { state: 'run', message: undefined },
+                { state: 'fail', message: `Error: ${CLEAN_TEXT}` },
+                { state: 'run', message: undefined },
+                { state: 'complete', message: `done ${CLEAN_TEXT}` },
+            ]);
+        });
+
+        it('scrubs a return value before it is cut to its last 1600 characters', async () => {
+            const pings = collectPings('long-job', 2);
+            const client = Cronitor('api_key');
+            // The cut falls inside the name "password": what is left of the name is not a sensitive name.
+            const text = `password=CANARY-cut ${'x'.repeat(1588)}`;
+            expect(text.slice(-1600).startsWith('=CANARY-cut')).to.equal(true);
+            await client.wrap('long-job', () => text)();
+
+            expect(pings[1].message).to.have.lengthOf(1600);
+            expect(pings[1].message).to.not.include('CANARY');
+            expect(pings[1].message.endsWith(` ${'x'.repeat(1588)}`)).to.equal(true);
+        });
+
+        it('scrubs a message that the program passes to ping() itself', async () => {
+            const pings = collectPings('own-job', 3);
+            const client = Cronitor('api_key');
+            const monitor = new client.Monitor('own-job');
+            await monitor.ping({ state: 'fail', message: SECRET_TEXT });
+            await monitor.ping({ state: 'ok', message: 'processed 12 rows for ada@example.test from 203.0.113.10' });
+            await monitor.ping({ state: 'complete' });
+
+            expect(pings).to.deep.equal([
+                { state: 'fail', message: CLEAN_TEXT },
+                { state: 'ok', message: 'processed 12 rows for ada@example.test from 203.0.113.10' },
+                { state: 'complete', message: undefined },
+            ]);
+        });
+    });
+
     describe('in events', () => {
         const SECRET_TEXT = 'charge failed: token=CANARY-token Bearer CANARY-bearer https://app:CANARY-userinfo@pay.example.test/v1 for ada@example.test';
         const CLEAN_TEXT = 'charge failed: token=[Filtered] Bearer [Filtered] https://[Filtered]@pay.example.test/v1 for ada@example.test';

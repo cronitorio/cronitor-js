@@ -109,7 +109,7 @@ export default {
 
 ### Monitor Any Function
 
-Cronitor can wrap any function with telemetry pings. If the wrapped function throws or rejects, Cronitor sends a `fail` ping and captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`). The promise returned by the wrapper then rejects with the original error. Pass `{ rethrow: false }` to have it resolve with `undefined`.
+Cronitor can wrap any function with telemetry pings. The `fail` ping carries the text of the error as its message, and the `complete` ping the last 1600 characters of a string that the function returns; credentials in that text (the token after `Bearer` or `Basic`, the `user:password@` part of a URL, the value after a name such as `password` or `token`) are replaced by `[Filtered]`. If the wrapped function throws or rejects, Cronitor sends a `fail` ping and captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`). The promise returned by the wrapper then rejects with the original error. Pass `{ rethrow: false }` to have it resolve with `undefined`.
 
 ```javascript
 const cronitor = require('cronitor')('cronitor_api_key', {
@@ -190,7 +190,7 @@ monitor.ping();
 monitor.ping({
     state: 'run|complete|fail|ok', // run/complete|fail used to measure lifecycle of a job.
     env: '', // the environment this is running in (development, staging, production)
-    message: '', // optional message that will be displayed in alerts as well as monitor activity panel on your dashboard.
+    message: '', // optional message that will be displayed in alerts as well as monitor activity panel on your dashboard. Credentials in it are replaced by [Filtered], as in the text of an error event.
     metrics: {
         duration: 100,
         count: 4500,
