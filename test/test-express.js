@@ -414,12 +414,12 @@ describe('Express integration', () => {
             expect(event.request).to.not.have.property('data');
             expect(JSON.stringify(event)).to.not.include('ada@example.com');
 
-            // Still sent: the other headers with credentials filtered, and the query, filtered.
+            // Still sent: the other headers with credentials filtered, and the names of the query.
             expect(event.request.headers['user-agent']).to.equal('smoke/1.0');
             expect(event.request.headers['content-type']).to.equal('application/json');
             expect(event.request.headers.authorization).to.equal('[Filtered]');
             expect(event.request.headers['x-api-key']).to.equal('[Filtered]');
-            expect(event.request.query_string).to.equal('plan=pro&token=[Filtered]');
+            expect(event.request.query_string).to.equal('plan=[Filtered]&token=[Filtered]');
             expect(event.transaction).to.equal('POST /pay');
         });
 
@@ -437,6 +437,7 @@ describe('Express integration', () => {
             expect(event.request.headers.forwarded).to.equal('for=203.0.113.10;proto=https');
             expect(event.user).to.deep.equal({ id: 'u1', ip_address: '127.0.0.1' });
             expect(event.request.headers.authorization).to.equal('[Filtered]');
+            expect(event.request.query_string).to.equal('plan=pro&token=[Filtered]');
             expect(JSON.parse(event.request.data)).to.deep.equal({ email: 'ada@example.com', password: '[Filtered]' });
         });
 
@@ -526,14 +527,15 @@ describe('Express integration', () => {
             url: '/verify?code=c0de&otp=123456',
             headers: { host: 'shop.example', 'content-type': 'application/json' },
             body: { otp: '123456', totp: '654321', code: 'SUMMER10', option: 'a' },
-        }, null, { headers: true, cookies: false, query: true, body: true, ip: false });
+        }, null, { headers: true, cookies: false, query: true, queryValues: true, body: true, ip: false });
         expect(request.url).to.equal('http://shop.example/verify?code=[Filtered]&otp=[Filtered]');
         expect(request.query_string).to.equal('code=[Filtered]&otp=[Filtered]');
         expect(JSON.parse(request.data)).to.deep.equal({ otp: '[Filtered]', totp: '[Filtered]', code: 'SUMMER10', option: 'a' });
     });
 
     describe('URLs in header values', () => {
-        const OPTS = { headers: true, cookies: false, query: true, body: false, ip: false };
+        // queryValues is what sendDefaultPii turns on: query values are then filtered by their name.
+        const OPTS = { headers: true, cookies: false, query: true, queryValues: true, body: false, ip: false };
         const headersOf = (headers) => expressIntegration.extractRequestData({ method: 'GET', url: '/', headers }, null, OPTS).headers;
 
         it('filters the query and removes the userinfo and the fragment of a header value that is a URL', () => {
@@ -604,7 +606,7 @@ describe('Express integration', () => {
 
             expect(events).to.have.lengthOf(2);
             for (const event of events) {
-                expect(event.request.headers.referer).to.equal('https://ref.example.test/page?token=[Filtered]&q=shoes');
+                expect(event.request.headers.referer).to.equal('https://ref.example.test/page?token=[Filtered]&q=[Filtered]');
                 expect(event.request.headers['x-original-url']).to.equal('https://cb.example.test/cb?token=[Filtered]');
                 expect(JSON.stringify(event.request)).to.not.include('CANARY');
             }
@@ -632,6 +634,82 @@ describe('Express integration', () => {
         });
     });
 
+    describe('Query values', () => {
+        const PATH = '/search/ada@example.test?email=ada%40example.test&page=2&token=t0k&flag&empty=';
+        const HEADERS = {
+            referer: 'https://ref.example.test/users/7?user=ada&q=red+shoes#section',
+            'x-rewrite-url': '/cb?mail=a%40b.example&page=2',
+            link: '<https://a.example.test/x?cursor=abc&page=2>; rel="next"',
+        };
+
+        // An error and a message in a request with a query string, a Referer and two more URLs in headers.
+        async function requestEvents(clientOptions, handlerOptions) {
+            const events = collectEvents(2);
+            const client = Cronitor(Object.assign({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false }, clientOptions));
+            const app = express();
+            app.get('/search/:who', (req) => {
+                if (req.query.page === '2') client.captureMessage('searching');
+                throw new Error('search failed');
+            });
+            client.setupExpressErrorHandler(app, handlerOptions);
+            app.use((err, _req, res, _next) => res.status(500).end(err.message));
+            let port;
+            await withServer(app, async (listeningPort) => {
+                port = listeningPort;
+                await send(port, { path: PATH, headers: HEADERS });
+                await client.flush();
+            });
+            expect(events).to.have.lengthOf(2);
+            return { events, port };
+        }
+
+        it('are all replaced by default: the names stay, and so does a parameter without a value', async () => {
+            const { events, port } = await requestEvents();
+
+            for (const event of events) {
+                expect(event.request.query_string).to.equal('email=[Filtered]&page=[Filtered]&token=[Filtered]&flag&empty=');
+                // The path is not changed.
+                expect(event.request.url).to.equal(`http://127.0.0.1:${port}/search/ada@example.test?${event.request.query_string}`);
+                expect(event.request.headers.referer).to.equal('https://ref.example.test/users/7?user=[Filtered]&q=[Filtered]');
+                expect(event.request.headers['x-rewrite-url']).to.equal('/cb?mail=[Filtered]&page=[Filtered]');
+                expect(event.request.headers.link).to.equal('<https://a.example.test/x?cursor=[Filtered]&page=[Filtered]>; rel="next"');
+                expect(event.transaction).to.equal('GET /search/:who');
+            }
+        });
+
+        it('are sent with sendDefaultPii, except those of sensitive names', async () => {
+            const { events, port } = await requestEvents({ sendDefaultPii: true });
+
+            for (const event of events) {
+                expect(event.request.query_string).to.equal('email=ada%40example.test&page=2&token=[Filtered]&flag&empty=');
+                expect(event.request.url).to.equal(`http://127.0.0.1:${port}/search/ada@example.test?${event.request.query_string}`);
+                expect(event.request.headers.referer).to.equal('https://ref.example.test/users/7?user=ada&q=red+shoes');
+                expect(event.request.headers['x-rewrite-url']).to.equal('/cb?mail=a%40b.example&page=2');
+                expect(event.request.headers.link).to.equal('<https://a.example.test/x?cursor=abc&page=2>; rel="next"');
+            }
+        });
+
+        it('follow sendDefaultPii only: requestData.query says whether the query string is sent at all', async () => {
+            const asked = await requestEvents({}, { requestData: { query: true } });
+            expect(asked.events[0].request.query_string).to.equal('email=[Filtered]&page=[Filtered]&token=[Filtered]&flag&empty=');
+
+            const refused = await requestEvents({ sendDefaultPii: true }, { requestData: { query: false } });
+            expect(refused.events[0].request).to.not.have.property('query_string');
+            expect(refused.events[0].request.url).to.equal(`http://127.0.0.1:${refused.port}/search/ada@example.test`);
+        });
+
+        it('are replaced in linear time', () => {
+            const off = { headers: true, cookies: false, query: true, body: false, ip: false };
+            for (const query of ['&'.repeat(100000), '='.repeat(100000), 'a=b&'.repeat(25000)]) {
+                const started = process.hrtime.bigint();
+                const request = expressIntegration.extractRequestData({ method: 'GET', url: `/?${query}`, headers: { referer: `https://h.example.test/?${query}` } }, null, off);
+                const ms = Number(process.hrtime.bigint() - started) / 1e6;
+                expect(request.url).to.be.a('string');
+                expect(ms, `${query.slice(0, 8)}... took ${ms} ms`).to.be.below(500);
+            }
+        });
+    });
+
     it('removes the userinfo of an absolute-form request target from request.url', async () => {
         const events = collectEvents(1);
         const client = Cronitor({ ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
@@ -645,7 +723,7 @@ describe('Express integration', () => {
             expect(response.status).to.equal(500);
             await client.flush();
             expect(events).to.have.lengthOf(1);
-            expect(events[0].request.url).to.equal(`http://127.0.0.1:${port}/abs/7?token=[Filtered]&page=2`);
+            expect(events[0].request.url).to.equal(`http://127.0.0.1:${port}/abs/7?token=[Filtered]&page=[Filtered]`);
         });
         expect(events[0].transaction).to.equal('GET /abs/:id');
         expect(JSON.stringify(events[0].request)).to.not.include('canaryuser');
@@ -654,7 +732,7 @@ describe('Express integration', () => {
         // The same for a request object that never went through a server.
         const request = expressIntegration.extractRequestData(
             { method: 'GET', url: 'HTTPS://u:CANARY-pw@shop.example.test/a?b=1', headers: {} }, null,
-            { headers: true, cookies: false, query: true, body: false, ip: false },
+            { headers: true, cookies: false, query: true, queryValues: true, body: false, ip: false },
         );
         expect(request.url).to.equal('HTTPS://shop.example.test/a?b=1');
     });
@@ -864,8 +942,8 @@ describe('Express integration', () => {
             expectWarningMessage(first, 'stock is low');
             expect(first.transaction).to.equal('POST /orders');
             expect(first.request.method).to.equal('POST');
-            expect(first.request.url).to.match(/^http:\/\/127\.0\.0\.1:\d+\/orders\?plan=pro&token=\[Filtered\]$/);
-            expect(first.request.query_string).to.equal('plan=pro&token=[Filtered]');
+            expect(first.request.url).to.match(/^http:\/\/127\.0\.0\.1:\d+\/orders\?plan=\[Filtered\]&token=\[Filtered\]$/);
+            expect(first.request.query_string).to.equal('plan=[Filtered]&token=[Filtered]');
             expect(first.request.headers['user-agent']).to.equal('smoke/1.0');
             expect(first.request.headers.authorization).to.equal('[Filtered]');
             expect(JSON.stringify(first)).to.not.include('hunter2');
@@ -935,7 +1013,7 @@ describe('Express integration', () => {
             expectWarningMessage(events[0], 'order is late');
             expect(events[0].transaction).to.equal('GET /orgs/:orgId/orders/:orderId/status');
             expect(events[0].request.method).to.equal('GET');
-            expect(events[0].request.url).to.match(/^http:\/\/127\.0\.0\.1:\d+\/orgs\/acme\/orders\/ord_42\/status\?page=2$/);
+            expect(events[0].request.url).to.match(/^http:\/\/127\.0\.0\.1:\d+\/orgs\/acme\/orders\/ord_42\/status\?page=\[Filtered\]$/);
             expect(events[0].tags).to.deep.equal({ org: 'acme' });
             expect(events[0].breadcrumbs.map((b) => b.message)).to.deep.equal(['looked up ord_42']);
             expectNoPii(events[0]);
