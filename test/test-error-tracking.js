@@ -10,6 +10,8 @@ const ingest = require('../lib/ingest');
 
 const { expect } = chai;
 
+const EVENT_HOSTS = ['https://ingest.monitor.io', 'https://cronitor.link'];
+
 function decodeGzippedEnvelope(rawBody) {
     const buf = Buffer.isBuffer(rawBody)
         ? rawBody
@@ -25,7 +27,7 @@ function decodeGzippedEnvelope(rawBody) {
 
 function collectEvents(count) {
     const events = [];
-    nock('https://cronitor.link')
+    nock('https://ingest.monitor.io')
         .post('/e')
         .times(count)
         .reply(200, function (uri, requestBody) {
@@ -56,13 +58,15 @@ describe('Error Tracking', () => {
         it('builds the envelope URL and dsn header from the ingest key and ingest URL', () => {
             expect(ingest.credentialsFromKey('ing_abc123')).to.deep.equal({
                 ingestKey: 'ing_abc123',
-                url: 'https://cronitor.link/e',
-                publicDsn: 'https://ing_abc123@cronitor.link/1',
+                url: 'https://ingest.monitor.io/e',
+                publicDsn: 'https://ing_abc123@ingest.monitor.io/1',
+                eventHosts: ['https://ingest.monitor.io', 'https://cronitor.link'],
             });
             expect(ingest.credentialsFromKey('dev_key', 'http://localhost:9100/prefix/')).to.deep.equal({
                 ingestKey: 'dev_key',
                 url: 'http://localhost:9100/prefix/e',
                 publicDsn: 'http://dev_key@localhost:9100/prefix/1',
+                eventHosts: ['http://localhost:9100/prefix'],
             });
             expect(ingest.credentialsFromKey('ing_abc123', 'eu.cronitor.link').url).to.eq('https://eu.cronitor.link/e');
         });
@@ -121,7 +125,7 @@ describe('Error Tracking', () => {
 
         it('reads the ingest key from CRONITOR_INGEST_KEY unless the ingestKey option is set', async () => {
             const sentKeys = [];
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io')
                 .post('/e')
                 .times(2)
                 .reply(function () {
@@ -162,7 +166,7 @@ describe('Error Tracking', () => {
         });
 
         it('swallows HTTP errors and 429 rate limits without throwing', async () => {
-            const scope = nock('https://cronitor.link')
+            const scope = nock('https://ingest.monitor.io')
                 .post('/e')
                 .reply(429, {}, { 'Retry-After': '30' });
 
@@ -198,7 +202,7 @@ describe('Error Tracking', () => {
         });
 
         it('times out an envelope after ingestTimeout', async () => {
-            nock('https://cronitor.link').post('/e').delay(300).reply(200, {});
+            EVENT_HOSTS.forEach((host) => nock(host).post('/e').delay(300).reply(200, {}));
 
             const lines = [];
             const originalWarn = console.warn;
@@ -217,8 +221,9 @@ describe('Error Tracking', () => {
         });
 
         it('logs a failed send once until a send succeeds', async () => {
-            const collector = nock('https://cronitor.link');
+            const collector = nock('https://ingest.monitor.io');
             collector.post('/e').replyWithError({ code: 'ECONNRESET', message: 'socket hang up' });
+            nock('https://cronitor.link').post('/e').replyWithError({ code: 'ECONNRESET', message: 'socket hang up' });
             collector.post('/e').reply(503, '');
             collector.post('/e').reply(200, {});
             collector.post('/e').reply(503, '');
@@ -244,7 +249,7 @@ describe('Error Tracking', () => {
         });
 
         it('does not follow a redirect to another host', async () => {
-            nock('https://cronitor.link').post('/e').reply(307, '', { Location: 'https://elsewhere.example.com/e' });
+            nock('https://ingest.monitor.io').post('/e').reply(307, '', { Location: 'https://elsewhere.example.com/e' });
             const elsewhere = nock('https://elsewhere.example.com').post('/e').reply(200, {});
 
             const originalWarn = console.warn;
@@ -261,7 +266,7 @@ describe('Error Tracking', () => {
         });
 
         it('reports a rejected ingest key once', async () => {
-            nock('https://cronitor.link').post('/e').times(2).reply(403, {});
+            nock('https://ingest.monitor.io').post('/e').times(2).reply(403, {});
 
             const lines = [];
             const originalWarn = console.warn;
@@ -282,9 +287,9 @@ describe('Error Tracking', () => {
         });
 
         it('logs one short line without the ingest key or API key when a send fails', async () => {
-            nock('https://cronitor.link')
+            EVENT_HOSTS.forEach((host) => nock(host)
                 .post('/e')
-                .replyWithError({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 127.0.0.1:443' });
+                .replyWithError({ code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 127.0.0.1:443' }));
 
             const lines = [];
             const original = { warn: console.warn, error: console.error, log: console.log };
@@ -402,7 +407,7 @@ describe('Error Tracking', () => {
     describe('captureException & stack parsing', () => {
         it('captures error with stack frames, source context, and cause chain oldest-first', async () => {
             let capturedBody = null;
-            const scope = nock('https://cronitor.link')
+            const scope = nock('https://ingest.monitor.io')
                 .post('/e')
                 .reply(200, function (uri, requestBody) {
                     capturedBody = requestBody;
@@ -647,7 +652,7 @@ describe('Error Tracking', () => {
 
         it('sends message event with fingerprint string coerced to array and no exception field', async () => {
             let capturedBody = null;
-            const scope = nock('https://cronitor.link')
+            const scope = nock('https://ingest.monitor.io')
                 .post('/e')
                 .reply(200, function (uri, requestBody) {
                     capturedBody = requestBody;
@@ -701,7 +706,7 @@ describe('Error Tracking', () => {
             let envelopeBody = null;
             const pingStates = [];
 
-            const pingScope = nock('https://cronitor.link')
+            const pingScope = nock('https://ingest.monitor.io')
                 .get('/ping/api_key/sync-job')
                 .query(true)
                 .times(2)
@@ -711,7 +716,7 @@ describe('Error Tracking', () => {
                     return [200, 'ok'];
                 });
 
-            const envelopeScope = nock('https://cronitor.link')
+            const envelopeScope = nock('https://ingest.monitor.io')
                 .post('/e')
                 .reply(200, function (uri, requestBody) {
                     envelopeBody = requestBody;
@@ -741,7 +746,7 @@ describe('Error Tracking', () => {
 
         it('sends an event for every failed run of a job that fails the same way each time', async () => {
             const failSeries = [];
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io')
                 .get('/ping/api_key/repeat-job')
                 .query(true)
                 .times(6)
@@ -766,7 +771,7 @@ describe('Error Tracking', () => {
         });
 
         it('still sends one event for the same error captured twice in a row within one run', async () => {
-            nock('https://cronitor.link').get('/ping/api_key/one-run-job').query(true).times(2).reply(200, 'ok');
+            nock('https://ingest.monitor.io').get('/ping/api_key/one-run-job').query(true).times(2).reply(200, 'ok');
             const events = collectEvents(2);
 
             const client = Cronitor('api_key', { ingestKey: 'ing_key' });
@@ -785,13 +790,13 @@ describe('Error Tracking', () => {
 
         it('rejects with the original error by default', async () => {
             let envelopeBody = null;
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io')
                 .get('/ping/api_key/async-job')
                 .query(true)
                 .times(2)
                 .reply(200, 'ok');
 
-            const envelopeScope = nock('https://cronitor.link')
+            const envelopeScope = nock('https://ingest.monitor.io')
                 .post('/e')
                 .reply(200, function (uri, requestBody) {
                     envelopeBody = requestBody;
@@ -819,7 +824,7 @@ describe('Error Tracking', () => {
         });
 
         it('does not let a failure escape from a job scheduled through wraps()', async () => {
-            nock('https://cronitor.link').get('/ping/api_key/scheduled-job').query(true).times(2).reply(200, 'ok');
+            nock('https://ingest.monitor.io').get('/ping/api_key/scheduled-job').query(true).times(2).reply(200, 'ok');
 
             const client = Cronitor('api_key');
             let scheduled = null;
@@ -832,7 +837,7 @@ describe('Error Tracking', () => {
         it('wraps the cron library from version 3, which exports CronJob and no job()', async () => {
             const states = [];
             const completed = new Promise((resolve) => {
-                nock('https://cronitor.link')
+                nock('https://ingest.monitor.io')
                     .get('/ping/api_key/cron-job')
                     .query(true)
                     .times(2)
@@ -855,13 +860,13 @@ describe('Error Tracking', () => {
         });
 
         it('waits for the captured event to be sent before the wrapper settles', async () => {
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io')
                 .get('/ping/api_key/short-lived-job')
                 .query(true)
                 .times(2)
                 .reply(200, 'ok');
 
-            const envelopeScope = nock('https://cronitor.link')
+            const envelopeScope = nock('https://ingest.monitor.io')
                 .post('/e')
                 .delay(50)
                 .reply(200, {});
@@ -877,8 +882,8 @@ describe('Error Tracking', () => {
 
         it('sends an error once when it passes through nested wrappers', async () => {
             const events = [];
-            nock('https://cronitor.link').get(/^\/ping\/api_key\//).query(true).times(4).reply(200, 'ok');
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io').get(/^\/ping\/api_key\//).query(true).times(4).reply(200, 'ok');
+            nock('https://ingest.monitor.io')
                 .post('/e')
                 .times(3)
                 .reply(200, function (uri, requestBody) {
@@ -902,7 +907,7 @@ describe('Error Tracking', () => {
         it('binds captures made inside overlapping runs to their own monitor and series', async () => {
             const runSeries = {};
             const events = {};
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io')
                 .get(/^\/ping\/api_key\//)
                 .query(true)
                 .times(4)
@@ -910,7 +915,7 @@ describe('Error Tracking', () => {
                     runSeries[/\/ping\/api_key\/([^?]+)/.exec(uri)[1]] = /[?&]series=([^&]+)/.exec(uri)[1];
                     return [200, 'ok'];
                 });
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io')
                 .post('/e')
                 .times(4)
                 .reply(200, function (uri, requestBody) {
@@ -945,7 +950,7 @@ describe('Error Tracking', () => {
 
         it('leaves the frames of wrap() itself out of the stack trace', async () => {
             const events = collectEvents(1);
-            nock('https://cronitor.link').get('/ping/api_key/frames-job').query(true).times(2).reply(200, 'ok');
+            nock('https://ingest.monitor.io').get('/ping/api_key/frames-job').query(true).times(2).reply(200, 'ok');
 
             const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             await client.wrap('frames-job', () => { throw new Error('from the job'); }, { rethrow: false })();
@@ -957,7 +962,7 @@ describe('Error Tracking', () => {
 
         it('captures a wrapped function that rejects with a non-Error value', async () => {
             const events = collectEvents(2);
-            nock('https://cronitor.link').get('/ping/api_key/string-job').query(true).times(4).reply(200, 'ok');
+            nock('https://ingest.monitor.io').get('/ping/api_key/string-job').query(true).times(4).reply(200, 'ok');
 
             const client = Cronitor('api_key', { ingestKey: 'ing_key' });
             await client.wrap('string-job', () => Promise.reject('disk full'), { rethrow: false })();
@@ -971,13 +976,13 @@ describe('Error Tracking', () => {
         });
 
         it('respects per-call captureExceptions: false', async () => {
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io')
                 .get('/ping/api_key/opt-out-job')
                 .query(true)
                 .times(2)
                 .reply(200, 'ok');
 
-            const envelopeScope = nock('https://cronitor.link')
+            const envelopeScope = nock('https://ingest.monitor.io')
                 .post('/e')
                 .reply(200, {});
 
@@ -993,13 +998,13 @@ describe('Error Tracking', () => {
         });
 
         it('respects client-level captureExceptions: false', async () => {
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io')
                 .get('/ping/api_key/global-opt-out')
                 .query(true)
                 .times(2)
                 .reply(200, 'ok');
 
-            const envelopeScope = nock('https://cronitor.link')
+            const envelopeScope = nock('https://ingest.monitor.io')
                 .post('/e')
                 .reply(200, {});
 
@@ -1018,7 +1023,7 @@ describe('Error Tracking', () => {
         });
 
         it('does not capture or log a missing ingest key when wrap throws without one', async () => {
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io')
                 .get('/ping/api_key/no-key-job')
                 .query(true)
                 .times(2)
@@ -1043,7 +1048,7 @@ describe('Error Tracking', () => {
 
     describe('flush()', () => {
         it('returns false when in-flight request exceeds timeout', async () => {
-            nock('https://cronitor.link')
+            nock('https://ingest.monitor.io')
                 .post('/e')
                 .delay(250)
                 .reply(200, {});
@@ -1236,7 +1241,7 @@ describe('Error Tracking', () => {
         async function expectCaptureWithoutApiKey(client) {
             let capturedHeaders = null;
             let capturedBody = null;
-            const scope = nock('https://cronitor.link')
+            const scope = nock('https://ingest.monitor.io')
                 .post('/e')
                 .reply(function (uri, requestBody) {
                     capturedHeaders = this.req.headers;
@@ -1255,7 +1260,7 @@ describe('Error Tracking', () => {
             expect(capturedHeaders).to.not.have.property('authorization');
 
             const { envelopeHeader } = decodeGzippedEnvelope(capturedBody);
-            expect(envelopeHeader.dsn).to.eq('https://ing_abc123@cronitor.link/1');
+            expect(envelopeHeader.dsn).to.eq('https://ing_abc123@ingest.monitor.io/1');
         }
 
         it('captures with Cronitor({ ingestKey }) and no API key', async () => {
@@ -1292,8 +1297,7 @@ describe('Error Tracking', () => {
             expect(scope.isDone()).to.be.true;
         });
 
-        it('sends no ping without an API key: a wrapped job reports its error only', async () => {
-            delete process.env.CRONITOR_API_KEY;
+        it('pings with the ingest key when there is no API key, and with the API key when there is one', async () => {
             nock.enableNetConnect('127.0.0.1');
             const requests = [];
             const server = http.createServer((req, res) => {
@@ -1302,31 +1306,36 @@ describe('Error Tracking', () => {
                 req.on('end', () => res.end('{}'));
             });
             await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+            const options = { ingestKey: ' ing_ABC123 ', ingestUrl: `http://127.0.0.1:${server.address().port}`, breadcrumbs: false };
+            try {
+                const failing = Cronitor(options).wrap('canary-job', () => { throw new Error('failed'); }, { rethrow: false });
+                await failing();
+                expect(requests.sort()).to.deep.equal(['GET /ping/ing_ABC123/canary-job', 'GET /ping/ing_ABC123/canary-job', 'POST /e']);
+
+                requests.length = 0;
+                expect(await new (Cronitor('api_key', options).Monitor)('canary-job').ping({ state: 'run' })).to.equal(true);
+                expect(requests).to.deep.equal(['GET /ping/api_key/canary-job']);
+            } finally {
+                await new Promise((resolve) => server.close(resolve));
+            }
+        });
+
+        it('sends no ping without an API key and an ingest key, and says why once', async () => {
             const errorLines = [];
             const originalError = console.error;
             console.error = (...args) => { errorLines.push(args.join(' ')); };
             try {
-                const client = Cronitor({ ingestKey: 'ing_abc123', ingestUrl: `http://127.0.0.1:${server.address().port}`, breadcrumbs: false });
-                expect(client._api.key).to.not.be.ok;
-
-                const failing = client.wrap('canary-job', () => { throw new Error('token=CANARY-in-ping'); }, { rethrow: false });
-                await failing();
-                const passing = client.wrap('canary-job', () => 'CANARY-return-value');
-                expect(await passing()).to.equal('CANARY-return-value');
-                await client.flush();
-                expect(requests).to.deep.equal(['POST /e']);
+                const client = Cronitor({ breadcrumbs: false });
+                expect(await client.wrap('canary-job', () => 'done')()).to.equal('done');
                 expect(errorLines).to.deep.equal([]);
 
-                // A ping that the program asks for itself is not sent either, and says why, once.
                 expect(await new client.Monitor('canary-job').ping({ state: 'run' })).to.equal(false);
                 expect(await new client.Monitor('other-job').ping({ message: 'CANARY-message' })).to.equal(false);
-                expect(requests).to.deep.equal(['POST /e']);
-                expect(errorLines).to.have.lengthOf(1);
-                expect(errorLines[0]).to.include('No API key');
             } finally {
                 console.error = originalError;
-                await new Promise((resolve) => server.close(resolve));
             }
+            expect(errorLines).to.have.lengthOf(1);
+            expect(errorLines[0]).to.include('No API key or ingest key');
         });
     });
 

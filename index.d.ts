@@ -165,7 +165,18 @@ declare namespace Cronitor {
         env?: string;
         timeout?: number;
         config?: string;
+        /**
+         * The ingest key of an Error App. Sends error events, and job pings when there is no API key.
+         * Monitor sync and the REST API need an API key.
+         */
         ingestKey?: string;
+        /**
+         * The host for pings and error events. Default `https://ingest.monitor.io`. EU accounts set
+         * `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` is treated the same).
+         * A request that gets no HTTP response from one of these hosts is sent to the next one:
+         * `ingest.monitor.io`, `cronitor.link`, then for pings `cronitor.io`; in the EU
+         * `eu.ingest.monitor.io`, then `eu.cronitor.link`. Any other URL is the only host used.
+         */
         ingestUrl?: string;
         ingestTimeout?: number;
         release?: string;

@@ -12,7 +12,7 @@ const cronitorWithConfig = cronitorCjs('api_key_123', {
     environment: 'staging',
     timeout: 5000,
     ingestKey: 'ing_abc123',
-    ingestUrl: 'https://eu.cronitor.link',
+    ingestUrl: 'https://eu.ingest.monitor.io',
     ingestTimeout: 3000,
     release: '2.7.0',
     captureExceptions: true,
