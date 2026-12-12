@@ -207,12 +207,16 @@ monitor.ping({
 
 Cronitor captures exceptions and messages natively and sends them in the background without blocking or throwing into your application code.
 
-Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` (or `CRONITOR_INGEST_URL`) is the host that receives both telemetry pings and error events. It is optional and defaults to `https://cronitor.link`; set it to `https://eu.cronitor.link` to use the EU host. Error events are posted to `/e` on that host. An API key is not required for capture. Without an API key no telemetry pings are sent: a job wrapped with `cronitor.wrap` then reports its errors only.
+Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` (or `CRONITOR_INGEST_URL`) is the host that receives both telemetry pings and error events. It is optional and defaults to `https://ingest.monitor.io`; EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same). Error events are posted to `/e` on that host.
+
+An ingest key alone sends both error events and job pings: without an API key, pings are sent with the ingest key. Monitor sync (`Monitor.put`, `applyConfig`) and the REST API (`ErrorApp`, `ErrorGroup`, and the other `Monitor` calls) need an API key.
+
+When a host gives no HTTP response (a DNS, connection or TLS failure, or a timeout), the request is sent at once to the next host. Pings and error events go to `https://ingest.monitor.io`, then `https://cronitor.link`, then `https://monitor.io`. EU clients use `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and never a US host. After a fallback, requests start at the host that answered for 5 minutes. Any other `ingestUrl`, such as a proxy, is the only host used.
 
 ```javascript
 const cronitor = require('cronitor')({
     ingestKey: '<ingest_key>',                    // or CRONITOR_INGEST_KEY
-    // ingestUrl: 'https://cronitor.link',        // optional, or CRONITOR_INGEST_URL
+    // ingestUrl: 'https://ingest.monitor.io',    // optional, or CRONITOR_INGEST_URL
     environment: 'production',                    // optional, or CRONITOR_ENVIRONMENT
     release: '2.7.0',                             // optional, or CRONITOR_RELEASE
 });
@@ -521,7 +525,7 @@ monitor.delete() // destroy the monitor
 
 ## Package Configuration
 
-The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `apiVersion`, an `environment`, a `timeout` for calls to the Cronitor REST API (milliseconds, default 10000), an `ingestTimeout` for pings and error events (milliseconds, default 5000), an `ingestUrl` (the host for pings and error events), an Error App `ingestKey`, a `release`, and `captureExceptions` (default `true`).
+The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page, or with an Error App `ingestKey`, which sends error events and job pings but cannot sync monitors or call the REST API. You can also optionally specify an `apiVersion`, an `environment`, a `timeout` for calls to the Cronitor REST API (milliseconds, default 10000), an `ingestTimeout` for pings and error events (milliseconds, default 5000), an `ingestUrl` (the host for pings and error events), a `release`, and `captureExceptions` (default `true`).
 
 These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_INGEST_TIMEOUT`, `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, and `CRONITOR_RELEASE`. An option passed in code takes precedence over its environment variable.
 
@@ -533,7 +537,7 @@ const cronitor = require('cronitor')(
         environment: 'staging',
         timeout: 10000,      // REST API calls
         ingestTimeout: 5000, // pings and error events
-        ingestUrl: 'https://eu.cronitor.link', // EU host for pings and error events; the default is https://cronitor.link
+        ingestUrl: 'https://eu.ingest.monitor.io', // EU host for pings and error events; the default is https://ingest.monitor.io
         ingestKey: '<ingest_key>',
         release: '2.7.0',
         captureExceptions: true,
@@ -547,7 +551,7 @@ Create one client per process. Clients share their monitor state: `cronitor.Moni
 Version 3.0 adds error tracking and has four breaking changes for code written against 2.x.
 
 - **`cronitor.wrap` re-throws.** When the wrapped function throws or rejects, the promise returned by the wrapper rejects with that error after the `fail` ping is sent. In 2.x it resolved with `undefined`. Handle the rejection where you call the wrapped function, or pass `{ rethrow: false }` to keep the 2.x outcome: `cronitor.wrap('key', fn, { rethrow: false })`. A wrapped function that is called without `await` or `.catch()`, for example one passed to `setInterval`, needs one of the two: an unhandled rejection ends a Node.js process. Jobs scheduled with `cronitor.schedule` or `cronitor.job` after `cronitor.wraps(...)` are not affected; their errors are reported and not passed on.
-- **`region` and `CRONITOR_REGION` are removed.** They are ignored and one warning is logged. To use the EU host, set `ingestUrl: 'https://eu.cronitor.link'` or `CRONITOR_INGEST_URL=https://eu.cronitor.link`. Without it, pings go to the default host, `https://cronitor.link`. `ingestUrl` is the host for both pings and error events.
+- **`region` and `CRONITOR_REGION` are removed.** They are ignored and one warning is logged. To use the EU host, set `ingestUrl: 'https://eu.ingest.monitor.io'` or `CRONITOR_INGEST_URL=https://eu.ingest.monitor.io`. Without it, pings go to the default host, `https://ingest.monitor.io`. `ingestUrl` is the host for both pings and error events.
 - **Pings use `ingestTimeout`, not `timeout`.** `ingestTimeout` (`CRONITOR_INGEST_TIMEOUT`, milliseconds, default 5000) applies to pings and error events. `timeout` (`CRONITOR_TIMEOUT`, milliseconds, default 10000) applies only to calls to the Cronitor REST API. If you set `timeout` to control how long a ping may take, set `ingestTimeout` to that value. With neither set, a ping times out after 5 seconds; in 2.x it was 10.
 - **`cronitor.wrap` passes every argument.** The wrapper calls your function with all of the arguments it receives. In 2.x it passed only the first.
 

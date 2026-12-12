@@ -16,7 +16,7 @@ function decodeEvent(rawBody) {
 
 function collectEvents(count) {
     const events = [];
-    nock('https://cronitor.link').post('/e').times(count).reply(200, (_, body) => { events.push(decodeEvent(body)); return {}; });
+    nock('https://ingest.monitor.io').post('/e').times(count).reply(200, (_, body) => { events.push(decodeEvent(body)); return {}; });
     return events;
 }
 
@@ -243,7 +243,7 @@ describe('Secrets in text', () => {
         // The state and the decoded message of every ping that a monitor gets.
         function collectPings(key, count) {
             const pings = [];
-            nock('https://cronitor.link').get(`/ping/api_key/${key}`).query(true).times(count).reply((uri) => {
+            nock('https://ingest.monitor.io').get(`/ping/api_key/${key}`).query(true).times(count).reply((uri) => {
                 const query = uri.slice(uri.indexOf('?') + 1).split('&').map((pair) => pair.split('='));
                 const value = (name) => { const found = query.find((pair) => pair[0] === name); return found ? decodeURIComponent(found.slice(1).join('=')) : undefined; };
                 pings.push({ state: value('state'), message: value('message') });

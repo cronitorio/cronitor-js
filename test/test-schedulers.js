@@ -11,7 +11,7 @@ const { expect } = chai;
 function pings(key, count) {
     const states = [];
     return new Promise((resolve) => {
-        nock('https://cronitor.link')
+        nock('https://ingest.monitor.io')
             .get(`/ping/api_key/${key}`)
             .query(true)
             .times(count)

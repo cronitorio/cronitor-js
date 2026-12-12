@@ -30,7 +30,7 @@ function decodeEvent(rawBody) {
 
 function collectEvents(count) {
     const events = [];
-    nock('https://cronitor.link').post('/e').times(count).reply(200, (_, body) => {
+    nock('https://ingest.monitor.io').post('/e').times(count).reply(200, (_, body) => {
         events.push(decodeEvent(body));
         return {};
     });

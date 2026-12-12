@@ -20,7 +20,7 @@ function decodeEvent(rawBody) {
 
 function collectEvents(count) {
     const events = [];
-    nock('https://cronitor.link').post('/e').times(count).reply(200, (_, body) => { events.push(decodeEvent(body)); return {}; });
+    nock('https://ingest.monitor.io').post('/e').times(count).reply(200, (_, body) => { events.push(decodeEvent(body)); return {}; });
     return events;
 }
 
@@ -84,7 +84,7 @@ describe('Error Capture Parity', () => {
         nock.enableNetConnect('127.0.0.1');
         const collector = await startCollector();
         const events = collectEvents(4);
-        nock('https://cronitor.link').get('/ping/api_key/scoped-job').query(true).times(2).reply(200, 'ok');
+        nock('https://ingest.monitor.io').get('/ping/api_key/scoped-job').query(true).times(2).reply(200, 'ok');
         const client = Cronitor('api_key', { ingestKey: 'ing_key', breadcrumbs: false, dedupe: false });
 
         client.captureMessage('bare');

@@ -87,6 +87,7 @@ describe('Printing a client', () => {
             ingestKey: INGEST_KEY,
             url: 'http://127.0.0.1:9/e',
             publicDsn: `http://${INGEST_KEY}@127.0.0.1:9/1`,
+            ingestHosts: ['http://127.0.0.1:9'],
         });
         expect(Object.keys(client._api)).to.include.members(['key', 'axios', 'pingUrl']);
     });
@@ -201,7 +202,7 @@ describe('Config Parser', () => {
             stub.resolves({data: dummyData})
             const resp = await cronitor.generateConfig({path: './cronitor-test.yaml', group: 'test-group'});
 
-            expect(stub).to.be.calledWith('https://cronitor.io/api/monitors.yaml?group=test-group');
+            expect(stub).to.be.calledWith('https://monitor.io/api/monitors.yaml?group=test-group');
             expect(resp).to.be.true;
         });
     });
@@ -244,7 +245,7 @@ describe('Telemetry API', () => {
 
                 expect(pingStub).to.be.calledWith(
                     monitor._api.pingUrl(monitor.key),
-                    { timeout: 5000, maxContentLength: 65536, params, paramsSerializer: sinon.match.any });
+                    { timeout: 5000, maxContentLength: 65536, auth: { username: 'apiKey123', password: '' }, params, paramsSerializer: sinon.match.any });
                 done();
             });
         });
@@ -330,10 +331,10 @@ describe('Monitor', () => {
         console.error = (...args) => { lines.push(util.format(...args)); };
         try {
             const client = require('../lib/cronitor')('secretApiKey');
-            nock('https://cronitor.link').get('/ping/secretApiKey/a-key').query(true).reply(500, '');
+            nock('https://ingest.monitor.io').get('/ping/secretApiKey/a-key').query(true).reply(500, '');
             const sent = await new client.Monitor('a-key').ping();
-            nock('https://cronitor.link').get('/ping/secretApiKey/a-key').query(true)
-                .replyWithError('connect failed for https://cronitor.link/ping/secretApiKey/a-key');
+            client._api.ingestHosts.forEach((host) => nock(host).get('/ping/secretApiKey/a-key').query(true)
+                .replyWithError(`connect failed for ${host}/ping/secretApiKey/a-key`));
             await new client.Monitor('a-key').ping();
             expect(sent).to.eq(false);
         } finally {
@@ -344,7 +345,7 @@ describe('Monitor', () => {
 
         expect(lines).to.deep.equal([
             'Cronitor ping for monitor a-key failed: ERR_BAD_RESPONSE Request failed with status code 500',
-            'Cronitor ping for monitor a-key failed: connect failed for https://cronitor.link/ping/<api key>/a-key',
+            'Cronitor ping for monitor a-key failed: connect failed for https://monitor.io/ping/<api key>/a-key',
         ]);
     });
 
@@ -357,15 +358,15 @@ describe('Monitor', () => {
         try {
             const withOption = require('../lib/cronitor')('apiKey123', { region: 'eu' });
             const withEnv = require('../lib/cronitor')('apiKey123');
-            expect(withOption._api.pingUrl('a-key')).to.eq('https://cronitor.link/ping/apiKey123/a-key');
-            expect(withEnv._api.pingUrl('a-key')).to.eq('https://cronitor.link/ping/apiKey123/a-key');
+            expect(withOption._api.pingUrl('a-key')).to.eq('https://ingest.monitor.io/ping/apiKey123/a-key');
+            expect(withEnv._api.pingUrl('a-key')).to.eq('https://ingest.monitor.io/ping/apiKey123/a-key');
         } finally {
             delete process.env.CRONITOR_REGION;
             console.warn = originalWarn;
             Monitor._api = previousApi;
         }
         expect(lines).to.have.lengthOf(1);
-        expect(lines[0]).to.include('region').and.include('ingestUrl').and.include('https://eu.cronitor.link');
+        expect(lines[0]).to.include('region').and.include('ingestUrl').and.include('https://eu.ingest.monitor.io');
     });
 
     it('should load monitor data', async function() {
@@ -445,7 +446,7 @@ describe('Event', () => {
     context('stop', () => {
         let ping;
 
-        // stop() sends the counts that are left: without the stub that is a real ping to cronitor.link.
+        // stop() sends the counts that are left: without the stub that is a real ping to ingest.monitor.io.
         beforeEach(() => {
             ping = sinon.stub(event.monitor, 'ping').resolves(true);
         });
@@ -531,7 +532,7 @@ describe('axios HTTP', () => {
             const monitor = new client.Monitor('monitor-key');
             let seen = null;
 
-            const scope = nock('https://cronitor.link', {
+            const scope = nock('https://ingest.monitor.io', {
                 reqheaders: {
                     'user-agent': 'cronitor-js',
                     authorization: 'Basic ' + Buffer.from('apiKey123:').toString('base64'),
