@@ -1,7 +1,7 @@
 // Smoke test for the oldest Node version that "engines" in package.json allows. It uses only the
 // installed package and Node's own modules, because the test tools need a newer Node:
 //
-//   npm pack && mkdir app && cd app && npm init -y && npm install ../cronitor-*.tgz
+//   npm pack && mkdir app && cd app && npm init -y && npm install ../monitorio-sdk-*.tgz
 //   cp ../test/engines/smoke.js . && node smoke.js
 //
 // It sends everything to a server it starts on 127.0.0.1.
@@ -47,7 +47,7 @@ function runChild(code) {
 async function main() {
     const collector = await startCollector();
     const options = { ingestKey: INGEST_KEY, ingestUrl: collector.url, release: 'smoke@1' };
-    const cronitor = require('cronitor')('api_key', options);
+    const cronitor = require('@monitorio/sdk')('api_key', options);
 
     // A handled error with scope data.
     cronitor.withScope(() => {
@@ -83,7 +83,7 @@ async function main() {
     // An uncaught exception in another process: the event is sent and Node's exit code is kept.
     const before = collector.events.length;
     const crashed = await runChild(`
-        require('cronitor')(${JSON.stringify({ ingestKey: INGEST_KEY, ingestUrl: collector.url })});
+        require('@monitorio/sdk')(${JSON.stringify({ ingestKey: INGEST_KEY, ingestUrl: collector.url })});
         setTimeout(() => { throw new Error('uncaught error'); }, 10);
     `);
     assert.strictEqual(crashed.exitCode, 1);
