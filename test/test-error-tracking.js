@@ -103,14 +103,14 @@ describe('Error Tracking', () => {
             expect(capturedHeaders['content-encoding']).to.eq('gzip');
             expect(capturedHeaders['user-agent']).to.eq('monitorio-js');
             expect(capturedHeaders['x-sentry-auth']).to.eq(
-                'Sentry sentry_key=ing_abc123, sentry_version=7, sentry_client=monitorio-js/1.0.0'
+                'Sentry sentry_key=ing_abc123, sentry_version=7, sentry_client=monitorio-js/3.2.0'
             );
             expect(capturedHeaders).to.not.have.property('authorization');
 
             const { envelopeHeader, itemHeader, event } = decodeGzippedEnvelope(capturedBody);
             expect(envelopeHeader.event_id).to.eq(eventId);
             expect(envelopeHeader.dsn).to.eq('https://ing_abc123@ingest.example.com/1');
-            expect(envelopeHeader.sdk).to.deep.equal({ name: 'monitorio-js', version: '1.0.0' });
+            expect(envelopeHeader.sdk).to.deep.equal({ name: 'monitorio-js', version: '3.2.0' });
             expect(envelopeHeader.sent_at).to.match(/^\d{4}-\d{2}-\d{2}T.*Z$/);
 
             expect(itemHeader.type).to.eq('event');
@@ -1262,7 +1262,7 @@ describe('Error Tracking', () => {
             expect(scope.isDone()).to.be.true;
 
             expect(capturedHeaders['x-sentry-auth']).to.eq(
-                'Sentry sentry_key=ing_abc123, sentry_version=7, sentry_client=monitorio-js/1.0.0'
+                'Sentry sentry_key=ing_abc123, sentry_version=7, sentry_client=monitorio-js/3.2.0'
             );
             expect(capturedHeaders).to.not.have.property('authorization');
 

@@ -1,6 +1,6 @@
 {
   "name": "@monitorio/sdk",
-  "version": "1.0.0",
+  "version": "3.2.0",
   "description": "Monitorio SDK for Node.js, Bun, and Cloudflare Workers: cron job monitoring, heartbeats, error tracking, and event telemetry.",
   "homepage": "https://monitor.io",
   "publishConfig": {
