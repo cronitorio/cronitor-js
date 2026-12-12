@@ -1,6 +1,6 @@
-// Type definitions for cronitor
+// Type definitions for @monitorio/sdk
 // Project: https://github.com/cronitorio/cronitor-js
-// Definitions by: Cronitor <https://cronitor.io>
+// Definitions by: Monitorio <https://monitor.io>
 
 /// <reference types="node" />
 
@@ -11,6 +11,8 @@ declare function Cronitor(config: Cronitor.CronitorConfig): Cronitor.CronitorIns
 declare function Cronitor(apiKey?: string, config?: Cronitor.CronitorConfig): Cronitor.CronitorInstance;
 
 declare namespace Cronitor {
+    const Monitorio: typeof Cronitor;
+    const Cronitor: typeof Cronitor;
     // Main Cronitor instance
     interface CronitorInstance {
         _api: ApiConfig;

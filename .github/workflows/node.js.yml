@@ -65,24 +65,24 @@ jobs:
         run: |
           mkdir consumer && cd consumer
           npm init -y > /dev/null
-          npm install ../cronitor-*.tgz typescript@5 @types/node@22
+          npm install ../monitorio-sdk-*.tgz typescript@5 @types/node@22
 
       - name: Load it with require and import
         working-directory: ${{ runner.temp }}/consumer
         run: |
           node -e "
-            const Cronitor = require('cronitor');
-            const client = Cronitor({ ingestKey: 'a'.repeat(32), ingestUrl: 'http://127.0.0.1:9' });
+            const Monitorio = require('@monitorio/sdk');
+            const client = Monitorio({ ingestKey: 'a'.repeat(32), ingestUrl: 'http://127.0.0.1:9' });
             for (const name of ['wrap', 'withScope', 'captureException', 'captureMessage', 'flush']) {
               if (typeof client[name] !== 'function') throw new Error(name + ' is missing');
             }
-            require('cronitor/lib/monitor');
-            require('cronitor/lib/errors.js');
+            require('@monitorio/sdk/lib/monitor');
+            require('@monitorio/sdk/lib/errors.js');
             process.exit(0);
           "
           node --input-type=module -e "
-            import Cronitor, { Cronitor as Named } from 'cronitor';
-            if (typeof Cronitor !== 'function' || Named !== Cronitor) throw new Error('bad ESM exports');
+            import Monitorio, { Monitorio as Named, Cronitor as Legacy } from '@monitorio/sdk';
+            if (typeof Monitorio !== 'function' || Named !== Monitorio || Legacy !== Monitorio) throw new Error('bad ESM exports');
             process.exit(0);
           "
 
@@ -90,19 +90,19 @@ jobs:
         working-directory: ${{ runner.temp }}/consumer
         run: |
           cat > consumer.ts <<'EOF'
-          import Cronitor = require('cronitor');
+          import Monitorio = require('@monitorio/sdk');
 
-          const cronitor = Cronitor({
+          const monitorio = Monitorio({
               ingestKey: 'a'.repeat(32),
               beforeSend: (event) => (event.level === 'debug' ? null : event),
               beforeBreadcrumb: (crumb) => (crumb.category === 'console' ? null : crumb),
               ignoreErrors: ['ECONNRESET', /^AbortError/],
           });
-          cronitor.setUser({ id: 'u1' });
-          cronitor.setTags({ plan: 'pro' });
-          const total: number = cronitor.withScope((scope) => { scope.setTag('step', 'sum'); return 1; });
-          const id: string | null = cronitor.captureException(new Error('x'), { tags: { total } });
-          const job: (...args: unknown[]) => Promise<unknown> = cronitor.wrap('nightly', async () => 'done');
+          monitorio.setUser({ id: 'u1' });
+          monitorio.setTags({ plan: 'pro' });
+          const total: number = monitorio.withScope((scope) => { scope.setTag('step', 'sum'); return 1; });
+          const id: string | null = monitorio.captureException(new Error('x'), { tags: { total } });
+          const job: (...args: unknown[]) => Promise<unknown> = monitorio.wrap('nightly', async () => 'done');
           export { id, job };
           EOF
           npx tsc --noEmit --strict --esModuleInterop --module commonjs --target es2020 consumer.ts
@@ -135,14 +135,14 @@ jobs:
       - name: Pack
         run: |
           npm pack
-          mv cronitor-*.tgz "$RUNNER_TEMP/"
+          mv monitorio-sdk-*.tgz "$RUNNER_TEMP/"
 
       - name: Install the tarball in an empty project
         working-directory: ${{ runner.temp }}
         run: |
           mkdir app && cd app
           npm init -y > /dev/null
-          npm install ../cronitor-*.tgz
+          npm install ../monitorio-sdk-*.tgz
 
       - name: Capture errors on the minimum Node version
         working-directory: ${{ runner.temp }}/app
@@ -236,23 +236,23 @@ jobs:
         run: |
           mkdir consumer && cd consumer
           npm init -y > /dev/null
-          npm install ../cronitor-*.tgz typescript@5 @types/node@22 express@${{ matrix.express }} @types/express@${{ matrix.express }}
+          npm install ../monitorio-sdk-*.tgz typescript@5 @types/node@22 express@${{ matrix.express }} @types/express@${{ matrix.express }}
 
       - name: Typecheck an Express application that uses the published types
         working-directory: ${{ runner.temp }}/consumer
         run: |
           cat > consumer.ts <<'EOF'
           import express from 'express';
-          import Cronitor = require('cronitor');
+          import Monitorio = require('@monitorio/sdk');
 
-          const cronitor = Cronitor({
+          const monitorio = Monitorio({
               ingestKey: 'a'.repeat(32),
               beforeSend: (event) => (event.transaction === 'GET /health' ? null : event),
           });
           const app = express();
           const router = express.Router();
           app.use('/api', router);
-          cronitor.setupExpressErrorHandler(app, {
+          monitorio.setupExpressErrorHandler(app, {
               shouldHandleError: (error) => !(error instanceof SyntaxError),
               requestData: { cookies: false, ip: false },
           });

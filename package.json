@@ -1,7 +1,11 @@
 {
-  "name": "cronitor",
-  "version": "3.2.0",
-  "description": "A simple library for reliably monitoring cron jobs, control-loops, or other important system events with Cronitor.",
+  "name": "@monitorio/sdk",
+  "version": "1.0.0",
+  "description": "Monitorio SDK for Node.js, Bun, and Cloudflare Workers: cron job monitoring, heartbeats, error tracking, and event telemetry.",
+  "homepage": "https://monitor.io",
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "lib/cronitor.js",
   "types": "index.d.ts",
   "exports": {
@@ -35,9 +39,12 @@
     "update": "ncu -u -x chai && npm install && npm update && npm audit fix"
   },
   "keywords": [
+    "monitorio",
     "cronitor",
+    "error tracking",
     "cron jobs",
-    "cron monitoring"
+    "cron monitoring",
+    "observability"
   ],
   "author": "August Flanagan <august@cronitor.io>",
   "license": "MIT",

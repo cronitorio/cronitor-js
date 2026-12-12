@@ -16,11 +16,14 @@ chai.use(sinonChai);
 const cronitor = require('../lib/cronitor')('apiKey123');
 
 describe('Package exports', () => {
-    it('keeps the import paths of 2.6.4', () => {
-        expect(require('cronitor')).to.eq(require('../lib/cronitor'));
-        expect(require('cronitor/lib/monitor')).to.eq(Monitor);
-        expect(require('cronitor/lib/errors.js')).to.eq(require('../lib/errors'));
-        expect(require('cronitor/package.json').name).to.eq('cronitor');
+    it('exports the package entry points and named aliases', () => {
+        const sdk = require('../lib/cronitor');
+        expect(require('@monitorio/sdk')).to.eq(sdk);
+        expect(sdk.Monitorio).to.eq(sdk);
+        expect(sdk.Cronitor).to.eq(sdk);
+        expect(require('@monitorio/sdk/lib/monitor')).to.eq(Monitor);
+        expect(require('@monitorio/sdk/lib/errors.js')).to.eq(require('../lib/errors'));
+        expect(require('@monitorio/sdk/package.json').name).to.eq('@monitorio/sdk');
     });
 });
 
@@ -93,15 +96,129 @@ describe('Printing a client', () => {
     });
 
     it('prints nothing in place of a key that is not set', () => {
-        const saved = process.env.CRONITOR_API_KEY;
+        const savedCronitor = process.env.CRONITOR_API_KEY;
+        const savedMonitorio = process.env.MONITORIO_API_KEY;
         delete process.env.CRONITOR_API_KEY;
+        delete process.env.MONITORIO_API_KEY;
         try {
             const client = require('../lib/cronitor')({ ingestUrl: 'http://127.0.0.1:9' });
             expect(JSON.parse(JSON.stringify(client))._api).to.not.have.property('key');
             expect(JSON.parse(JSON.stringify(client))._transport.ingestKey).to.equal(null);
         } finally {
-            if (saved !== undefined) process.env.CRONITOR_API_KEY = saved;
+            if (savedCronitor !== undefined) process.env.CRONITOR_API_KEY = savedCronitor;
+            if (savedMonitorio !== undefined) process.env.MONITORIO_API_KEY = savedMonitorio;
         }
+    });
+});
+
+describe('Environment variables', () => {
+    const ENV_KEYS = [
+        'MONITORIO_API_KEY', 'CRONITOR_API_KEY',
+        'MONITORIO_CONFIG', 'CRONITOR_CONFIG',
+        'MONITORIO_API_VERSION', 'CRONITOR_API_VERSION',
+        'MONITORIO_TIMEOUT', 'CRONITOR_TIMEOUT',
+        'MONITORIO_INGEST_TIMEOUT', 'CRONITOR_INGEST_TIMEOUT',
+        'MONITORIO_ENVIRONMENT', 'MONITORIO_ENV', 'CRONITOR_ENVIRONMENT', 'CRONITOR_ENV',
+        'MONITORIO_INGEST_KEY', 'CRONITOR_INGEST_KEY',
+        'MONITORIO_INGEST_URL', 'CRONITOR_INGEST_URL',
+        'MONITORIO_RELEASE', 'CRONITOR_RELEASE',
+    ];
+    let savedEnv;
+    let previousApi;
+
+    beforeEach(() => {
+        previousApi = Monitor._api;
+        savedEnv = {};
+        for (const k of ENV_KEYS) {
+            savedEnv[k] = process.env[k];
+            delete process.env[k];
+        }
+    });
+
+    afterEach(() => {
+        for (const k of ENV_KEYS) {
+            if (savedEnv[k] === undefined) delete process.env[k];
+            else process.env[k] = savedEnv[k];
+        }
+        Monitor._api = previousApi;
+    });
+
+    it('reads MONITORIO_* environment variables', () => {
+        process.env.MONITORIO_API_KEY = 'm_api_key';
+        process.env.MONITORIO_CONFIG = './monitorio.yaml';
+        process.env.MONITORIO_API_VERSION = '2025-01-01';
+        process.env.MONITORIO_TIMEOUT = '12345';
+        process.env.MONITORIO_INGEST_TIMEOUT = '2345';
+        process.env.MONITORIO_ENVIRONMENT = 'staging';
+        process.env.MONITORIO_INGEST_KEY = 'm_ingest_key';
+        process.env.MONITORIO_INGEST_URL = 'https://eu.ingest.monitor.io';
+        process.env.MONITORIO_RELEASE = '1.2.3';
+
+        const client = require('../lib/cronitor')();
+        expect(client._api.key).to.eq('m_api_key');
+        expect(client.path).to.eq('./monitorio.yaml');
+        expect(client._api.version).to.eq('2025-01-01');
+        expect(client._api.axios.defaults.timeout).to.eq(12345);
+        expect(client._api.ingestTimeout).to.eq(2345);
+        expect(client._api.env).to.eq('staging');
+        expect(client._transport._ingestKey).to.eq('m_ingest_key');
+        expect(client._transport._credentials().url).to.eq('https://eu.ingest.monitor.io/e');
+        expect(client._release).to.eq('1.2.3');
+    });
+
+    it('falls back to CRONITOR_* environment variables when MONITORIO_* are unset', () => {
+        process.env.CRONITOR_API_KEY = 'c_api_key';
+        process.env.CRONITOR_CONFIG = './cronitor.yaml';
+        process.env.CRONITOR_API_VERSION = '2020-10-01';
+        process.env.CRONITOR_TIMEOUT = '11111';
+        process.env.CRONITOR_INGEST_TIMEOUT = '2222';
+        process.env.CRONITOR_ENV = 'legacy-env';
+        process.env.CRONITOR_INGEST_KEY = 'c_ingest_key';
+        process.env.CRONITOR_INGEST_URL = 'https://eu.ingest.monitor.io';
+        process.env.CRONITOR_RELEASE = '0.9.0';
+
+        const client = require('../lib/cronitor')();
+        expect(client._api.key).to.eq('c_api_key');
+        expect(client.path).to.eq('./cronitor.yaml');
+        expect(client._api.version).to.eq('2020-10-01');
+        expect(client._api.axios.defaults.timeout).to.eq(11111);
+        expect(client._api.ingestTimeout).to.eq(2222);
+        expect(client._api.env).to.eq('legacy-env');
+        expect(client._transport._ingestKey).to.eq('c_ingest_key');
+        expect(client._transport._credentials().url).to.eq('https://eu.ingest.monitor.io/e');
+        expect(client._release).to.eq('0.9.0');
+    });
+
+    it('prefers MONITORIO_* over CRONITOR_* when both are set', () => {
+        process.env.MONITORIO_API_KEY = 'm_api_key';
+        process.env.CRONITOR_API_KEY = 'c_api_key';
+        process.env.MONITORIO_CONFIG = './monitorio.yaml';
+        process.env.CRONITOR_CONFIG = './cronitor.yaml';
+        process.env.MONITORIO_API_VERSION = '2025-01-01';
+        process.env.CRONITOR_API_VERSION = '2020-10-01';
+        process.env.MONITORIO_TIMEOUT = '15000';
+        process.env.CRONITOR_TIMEOUT = '9000';
+        process.env.MONITORIO_INGEST_TIMEOUT = '3333';
+        process.env.CRONITOR_INGEST_TIMEOUT = '4444';
+        process.env.MONITORIO_ENV = 'm-env';
+        process.env.CRONITOR_ENVIRONMENT = 'c-environment';
+        process.env.MONITORIO_INGEST_KEY = 'm_ingest_key';
+        process.env.CRONITOR_INGEST_KEY = 'c_ingest_key';
+        process.env.MONITORIO_INGEST_URL = 'https://eu.ingest.monitor.io';
+        process.env.CRONITOR_INGEST_URL = 'https://ingest.monitor.io';
+        process.env.MONITORIO_RELEASE = '2.0.0';
+        process.env.CRONITOR_RELEASE = '1.0.0';
+
+        const client = require('../lib/cronitor')();
+        expect(client._api.key).to.eq('m_api_key');
+        expect(client.path).to.eq('./monitorio.yaml');
+        expect(client._api.version).to.eq('2025-01-01');
+        expect(client._api.axios.defaults.timeout).to.eq(15000);
+        expect(client._api.ingestTimeout).to.eq(3333);
+        expect(client._api.env).to.eq('m-env');
+        expect(client._transport._ingestKey).to.eq('m_ingest_key');
+        expect(client._transport._credentials().url).to.eq('https://eu.ingest.monitor.io/e');
+        expect(client._release).to.eq('2.0.0');
     });
 });
 
@@ -534,7 +651,7 @@ describe('axios HTTP', () => {
 
             const scope = nock('https://ingest.monitor.io', {
                 reqheaders: {
-                    'user-agent': 'cronitor-js',
+                    'user-agent': 'monitorio-js',
                     authorization: 'Basic ' + Buffer.from('apiKey123:').toString('base64'),
                 },
             }).get('/ping/apiKey123/monitor-key').query(true).reply(function (uri) {
@@ -562,7 +679,7 @@ describe('axios HTTP', () => {
             expect(seen.uri).to.include('host=10-0-0-223');
             expect(seen.uri).to.include('env=production');
             expect(seen.uri).to.match(/[?&]stamp=\d+(\.\d+)?/);
-            expect(seen.headers['user-agent']).to.eq('cronitor-js');
+            expect(seen.headers['user-agent']).to.eq('monitorio-js');
             expect(seen.headers.authorization).to.eq('Basic ' + Buffer.from('apiKey123:').toString('base64'));
         } finally {
             Monitor._api = previousMonitorApi;

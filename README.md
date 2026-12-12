@@ -1,12 +1,12 @@
-# Cronitor Javascript Library
+# Monitorio JavaScript SDK (`@monitorio/sdk`)
 
 ![Tests](https://github.com/cronitorio/cronitor-js/workflows/Node.js%20CI/badge.svg)
 
-[Cronitor](https://cronitor.io) provides end-to-end monitoring for background jobs, websites, APIs, and anything else that can send or receive an HTTP request. This library provides convenient access to the Cronitor API from applications written in Javascript. See our [API docs](https://cronitor.io/docs/api) for detailed references on configuring monitors and sending telemetry pings.
+[Monitorio](https://monitor.io) (formerly Cronitor) provides end-to-end monitoring for background jobs, websites, APIs, error tracking, and anything else that can send or receive an HTTP request. This library provides convenient access to the Monitorio API from applications written in JavaScript and TypeScript. See our [API docs](https://monitor.io/docs/api) for detailed references on configuring monitors and sending telemetry pings.
 
 In this guide:
 
-- [Installation](#Installation)
+- [Installation](#installation)
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
 - [Error Tracking](#error-tracking)
@@ -16,9 +16,9 @@ In this guide:
 
 ## Installation
 ```
-npm install cronitor --save
+npm install @monitorio/sdk
 # or
-yarn add cronitor
+yarn add @monitorio/sdk
 ```
 
 
@@ -30,7 +30,7 @@ If you use [node-cron](https://github.com/node-cron/node-cron), [cron](https://g
 **node-cron**
 
 ```javascript
-const cronitor = require('cronitor')('cronitor_api_key');
+const cronitor = require('@monitorio/sdk')('cronitor_api_key');
 const cron = cronitor.wraps(require('node-cron'));
 
 // The monitor key is the name of the function: sendWelcomeEmail
@@ -45,7 +45,7 @@ cron.schedule('0 2 * * *', () => runBackup(), { name: 'nightly-backup' });
 **cron**
 
 ```javascript
-const cronitor = require('cronitor')('cronitor_api_key');
+const cronitor = require('@monitorio/sdk')('cronitor_api_key');
 const { CronJob } = cronitor.wraps(require('cron'));
 
 const job = new CronJob('*/5 * * * *', function sendWelcomeEmail() { /* ... */ });
@@ -57,7 +57,7 @@ CronJob.from({ cronTime: '0 2 * * *', onTick: () => runBackup(), name: 'nightly-
 **Bun**
 
 ```javascript
-const cronitor = require('cronitor')('cronitor_api_key');
+const cronitor = require('@monitorio/sdk')('cronitor_api_key');
 cronitor.wraps(Bun);
 
 Bun.cron('*/5 * * * *', function sendWelcomeEmail() { /* ... */ });
@@ -77,9 +77,9 @@ The older form still works: after `cronitor.wraps(lib)`, `cronitor.schedule('Sen
 A [Cloudflare Workers Cron Trigger](https://developers.cloudflare.com/workers/configuration/cron-triggers/) and a job that Bun registers with the operating system (`Bun.cron('./worker.ts', '30 2 * * 1', 'weekly-report')`) both call the `scheduled` handler of a module's default export. Wrap that handler:
 
 ```javascript
-import Cronitor from 'cronitor';
+import Monitorio from '@monitorio/sdk';
 
-const cronitor = Cronitor(); // reads CRONITOR_API_KEY and CRONITOR_INGEST_KEY
+const cronitor = Monitorio(); // reads MONITORIO_API_KEY and MONITORIO_INGEST_KEY (falls back to CRONITOR_*)
 
 export default {
     // The monitor key is the name of the function: nightlySync
@@ -93,7 +93,7 @@ The wrapper sends the `run` ping, calls your handler, and sends `complete` or `f
 
 On Cloudflare Workers:
 
-- Add the `nodejs_compat` compatibility flag. With a compatibility date of `2025-04-01` or later, your Worker's variables and secrets are in `process.env`, which is where `Cronitor()` reads `CRONITOR_API_KEY`, `CRONITOR_INGEST_KEY` and `CRONITOR_INGEST_URL`. With an older date, also add the `nodejs_compat_populate_process_env` flag.
+- Add the `nodejs_compat` compatibility flag. With a compatibility date of `2025-04-01` or later, your Worker's variables and secrets are in `process.env`, which is where `Monitorio()` reads `MONITORIO_API_KEY`, `MONITORIO_INGEST_KEY` and `MONITORIO_INGEST_URL` (falling back to `CRONITOR_*`). With an older date, also add the `nodejs_compat_populate_process_env` flag.
 - With several Cron Triggers on one Worker, wrap one function per trigger and pick by `controller.cron`:
 
 ```javascript
@@ -112,7 +112,7 @@ export default {
 Cronitor can wrap any function with telemetry pings. The `fail` ping carries the text of the error as its message, and the `complete` ping the last 1600 characters of a string that the function returns; credentials in that text (the token after `Bearer` or `Basic`, the `user:password@` part of a URL, the value after a name such as `password` or `token`) are replaced by `[Filtered]`. If the wrapped function throws or rejects, Cronitor sends a `fail` ping and captures an unhandled error event when `ingestKey` is configured (unless disabled via `captureExceptions: false`). The promise returned by the wrapper then rejects with the original error. Pass `{ rethrow: false }` to have it resolve with `undefined`.
 
 ```javascript
-const cronitor = require('cronitor')('cronitor_api_key', {
+const cronitor = require('@monitorio/sdk')('cronitor_api_key', {
     ingestKey: '<ingest_key>',
 });
 
@@ -138,7 +138,7 @@ object to synchronously record loop ticks and asynchronously batch report these 
 The following example uses [sqs-consumer](https://github.com/bbc/sqs-consumer).
 
 ```javascript
-const cronitor = require('cronitor')('cronitor_api_key');
+const cronitor = require('@monitorio/sdk')('cronitor_api_key');
 const { Consumer } = require('sqs-consumer');
 
 event = new cronitor.Event('monitor-key');
@@ -207,27 +207,27 @@ monitor.ping({
 
 Cronitor captures exceptions and messages natively and sends them in the background without blocking or throwing into your application code.
 
-Configure `ingestKey` (or the `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Cronitor dashboard or via `cronitor.ErrorApp.create(...)`. `ingestUrl` (or `CRONITOR_INGEST_URL`) is the host that receives both telemetry pings and error events. It is optional and defaults to `https://ingest.monitor.io`; EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same). Error events are posted to `/e` on that host.
+Configure `ingestKey` (or the `MONITORIO_INGEST_KEY` / `CRONITOR_INGEST_KEY` environment variable) using the ingest key from an Error App created in the Monitorio dashboard or via `monitorio.ErrorApp.create(...)`. `ingestUrl` (or `MONITORIO_INGEST_URL` / `CRONITOR_INGEST_URL`) is the host that receives both telemetry pings and error events. It is optional and defaults to `https://ingest.monitor.io`; EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same). Error events are posted to `/e` on that host.
 
 An ingest key alone sends both error events and job pings: without an API key, pings are sent with the ingest key. Monitor sync (`Monitor.put`, `applyConfig`) and the REST API (`ErrorApp`, `ErrorGroup`, and the other `Monitor` calls) need an API key.
 
 When a host gives no HTTP response (a DNS, connection or TLS failure, or a timeout), the request is sent at once to the next host. Pings and error events go to `https://ingest.monitor.io`, then `https://cronitor.link`, then `https://monitor.io`. EU clients use `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and never a US host. After a fallback, requests start at the host that answered for 5 minutes. Any other `ingestUrl`, such as a proxy, is the only host used.
 
 ```javascript
-const cronitor = require('cronitor')({
-    ingestKey: '<ingest_key>',                    // or CRONITOR_INGEST_KEY
-    // ingestUrl: 'https://ingest.monitor.io',    // optional, or CRONITOR_INGEST_URL
-    environment: 'production',                    // optional, or CRONITOR_ENVIRONMENT
-    release: '2.7.0',                             // optional, or CRONITOR_RELEASE
+const cronitor = require('@monitorio/sdk')({
+    ingestKey: '<ingest_key>',                    // or MONITORIO_INGEST_KEY
+    // ingestUrl: 'https://ingest.monitor.io',    // optional, or MONITORIO_INGEST_URL
+    environment: 'production',                    // optional, or MONITORIO_ENVIRONMENT
+    release: '2.7.0',                             // optional, or MONITORIO_RELEASE
 });
 ```
 
 TypeScript:
 
 ```typescript
-import Cronitor from 'cronitor';
+import Monitorio from '@monitorio/sdk';
 
-const cronitor = Cronitor({
+const cronitor = Monitorio({
     ingestKey: process.env.INGEST_KEY,
     environment: 'production',
     release: '2.7.0',
@@ -316,7 +316,7 @@ An error that was already sent, by `captureException` inside the job or by a nes
 Auto-capture defaults to `true`. Turn it off per client or per call:
 
 ```javascript
-const cronitor = require('cronitor')('cronitor_api_key', {
+const cronitor = require('@monitorio/sdk')('cronitor_api_key', {
     ingestKey: '<ingest_key>',
     captureExceptions: false,
 });
@@ -330,7 +330,7 @@ Call `cronitor.setupExpressErrorHandler(app)` once after your routes and before 
 
 ```javascript
 const express = require('express');
-const cronitor = require('cronitor')({ ingestKey: '<ingest_key>' });
+const cronitor = require('@monitorio/sdk')({ ingestKey: '<ingest_key>' });
 const app = express();
 app.get('/orders/:orderId', async (req, res) => { throw new Error('order failed'); });
 cronitor.setupExpressErrorHandler(app);
@@ -350,7 +350,7 @@ Each event from a request carries the method, the URL, the route as `transaction
 Cookies, the client address and the request body are personal data, so they are off unless you ask for them. `sendDefaultPii: true` in the client options turns all three on, and it is the only way to send the values of a query string: `requestData.query` says whether the query string is sent at all. `requestData` in the handler options sets single keys and wins over `sendDefaultPii`: `requestData: { body: true }` sends the body and nothing else of the three, and `requestData: false` sends none of the five. If your code sets `ip_address: '{{auto}}'` with `setUser`, the address is filled in from the request unless `requestData.ip` is `false`. `shouldHandleError(error)` decides which errors are sent; by default those with no status or a status of 500 and above.
 
 ```javascript
-const cronitor = require('cronitor')({ ingestKey: '<ingest_key>', sendDefaultPii: true });
+const cronitor = require('@monitorio/sdk')({ ingestKey: '<ingest_key>', sendDefaultPii: true });
 cronitor.setupExpressErrorHandler(app, {
     requestData: { cookies: false, body: false },
     shouldHandleError: (error) => !error.status || error.status >= 500,
@@ -366,7 +366,7 @@ Express 4 and 5 are supported. Express 5 passes the rejection of an `async` hand
 Use `cronitor.ErrorApp` and `cronitor.ErrorGroup` with your REST API key:
 
 ```javascript
-const cronitor = require('cronitor')('apiKey123');
+const cronitor = require('@monitorio/sdk')('apiKey123');
 
 // Create and manage Error Apps
 const app = await cronitor.ErrorApp.create({ name: 'Billing API' });
@@ -401,7 +401,7 @@ You can configure all of your monitors using a single YAML file. This can be ver
 a deployment or build process. For details on all of the attributes that can be set, see the [Monitor API](https://cronitor.io/docs/monitor-api) documentation.
 
 ```javascript
-const cronitor = require('cronitor')('apiKey123');
+const cronitor = require('@monitorio/sdk')('apiKey123');
 
 cronitor.readConfig({path: './cronitor.yaml'}); // parse the yaml file of monitors
 
@@ -478,7 +478,7 @@ If you are working with large YAML files (300+ monitors), you may hit timeouts w
 You can also create and update monitors by calling `Monitor.put`. For details on all of the attributes that can be set see the Monitor API [documentation)(https://cronitor.io/docs/monitor-api#attributes).
 
 ```javascript
-const cronitor = require('cronitor')('apiKey123');
+const cronitor = require('@monitorio/sdk')('apiKey123');
 
 const jobMonitor = await cronitor.Monitor.put({
     type: 'job',
@@ -525,12 +525,12 @@ monitor.delete() // destroy the monitor
 
 ## Package Configuration
 
-The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page, or with an Error App `ingestKey`, which sends error events and job pings but cannot sync monitors or call the REST API. You can also optionally specify an `apiVersion`, an `environment`, a `timeout` for calls to the Cronitor REST API (milliseconds, default 10000), an `ingestTimeout` for pings and error events (milliseconds, default 5000), an `ingestUrl` (the host for pings and error events), a `release`, and `captureExceptions` (default `true`).
+The package needs to be configured with your account's `API key`, which is available on the [account settings](https://monitor.io/settings) page, or with an Error App `ingestKey`, which sends error events and job pings but cannot sync monitors or call the REST API. You can also optionally specify an `apiVersion`, an `environment`, a `timeout` for calls to the Monitorio REST API (milliseconds, default 10000), an `ingestTimeout` for pings and error events (milliseconds, default 5000), an `ingestUrl` (the host for pings and error events), a `release`, and `captureExceptions` (default `true`).
 
-These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`, `CRONITOR_TIMEOUT`, `CRONITOR_INGEST_TIMEOUT`, `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, and `CRONITOR_RELEASE`. An option passed in code takes precedence over its environment variable.
+These can also be supplied using the environment variables `MONITORIO_API_KEY`, `MONITORIO_API_VERSION`, `MONITORIO_ENVIRONMENT` (or `MONITORIO_ENV`), `MONITORIO_TIMEOUT`, `MONITORIO_INGEST_TIMEOUT`, `MONITORIO_INGEST_KEY`, `MONITORIO_INGEST_URL`, `MONITORIO_CONFIG`, and `MONITORIO_RELEASE`. Legacy `CRONITOR_*` environment variables are supported as fallbacks, with `MONITORIO_*` taking precedence when both are set. An option passed in code takes precedence over environment variables.
 
 ```javascript
-const cronitor = require('cronitor')(
+const cronitor = require('@monitorio/sdk')(
     'cronitor_api_key',
     {
         apiVersion: '2020-10-01',
