@@ -11,8 +11,17 @@ declare function Cronitor(config: Cronitor.CronitorConfig): Cronitor.CronitorIns
 declare function Cronitor(apiKey?: string, config?: Cronitor.CronitorConfig): Cronitor.CronitorInstance;
 
 declare namespace Cronitor {
-    const Monitorio: typeof Cronitor;
-    const Cronitor: typeof Cronitor;
+    interface Factory {
+        (config: CronitorConfig): CronitorInstance;
+        (apiKey?: string, config?: CronitorConfig): CronitorInstance;
+        MonitorNotCreated: typeof MonitorNotCreated;
+        ConfigError: typeof ConfigError;
+        InvalidMonitor: typeof InvalidMonitor;
+        ErrorAppNotFound: typeof ErrorAppNotFound;
+        ErrorGroupNotFound: typeof ErrorGroupNotFound;
+    }
+    const Monitorio: Factory;
+    const Cronitor: Factory;
     // Main Cronitor instance
     interface CronitorInstance {
         _api: ApiConfig;
